@@ -147,6 +147,154 @@ func (s *TypesPublicTestSuite) TestSourceAtAndDestinationAt() {
 	})
 }
 
+// TestLEDColour covers naming a colour by its position, and a colour this
+// catalog does not know.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *TypesPublicTestSuite) TestLEDColour() {
+	for _, tt := range []struct {
+		name string
+		then func()
+	}{
+		{
+			name: "names a colour by its position",
+			then: func() {
+				// The order is the contract: a device sends the position, not the name.
+				// Two of these are confirmed against hardware — a switch set to Green in
+				// HX Edit reports 6, and one set to Violet reports 9.
+				c, err := catalog.BuiltIn()
+				s.Require().NoError(err)
+
+				for n, want := range map[int]string{0: "auto color", 6: "green", 9: "violet"} {
+					got, ok := c.LEDColour(n)
+
+					s.Require().True(ok, "%d", n)
+					s.Require().Equal(want, got, "colour %d", n)
+				}
+			},
+		},
+		{
+			name: "a colour this catalog does not know",
+			then: func() {
+				// A device on newer firmware may know colours the release this was
+				// generated from did not.
+				c := &catalog.Catalog{LEDColours: []string{"auto color"}}
+
+				for _, n := range []int{-1, 1, 999} {
+					_, ok := c.LEDColour(n)
+
+					s.Require().False(ok, "%d", n)
+				}
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			tt.then()
+		})
+	}
+}
+
+// TestSymbol names a model by where it sits in the device's own table.
+func (s *TypesPublicTestSuite) TestSymbol() {
+	tests := []struct {
+		name string
+		// a table holding nothing, rather than this suite's own.
+		bare bool
+		at   int
+
+		want   catalog.ModelID
+		params []string
+		ok     bool
+	}{
+		{
+			name:   "a position the table reaches",
+			at:     1,
+			want:   "HD2_Second",
+			params: []string{"Drive"},
+			ok:     true,
+		},
+		// A device generated against a different release can name a model
+		// this catalog has never heard of, and answering with the wrong one
+		// would be worse than answering with nothing.
+		{name: "a position below the start of it", at: -1},
+		{name: "one past the end", at: 2},
+		{name: "one far past it", at: 9999},
+		{name: "a catalog with no table at all", bare: true},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			c := &catalog.Catalog{Symbols: []catalog.Symbol{
+				{ID: "HD2_First"},
+				{ID: "HD2_Second", Params: []string{"Drive"}},
+			}}
+
+			if tt.bare {
+				c = &catalog.Catalog{}
+			}
+
+			got, ok := c.Symbol(tt.at)
+
+			s.Require().Equal(tt.ok, ok)
+
+			if !tt.ok {
+				return
+			}
+
+			s.Require().Equal(tt.want, got.ID)
+			s.Require().Equal(tt.params, got.Params)
+		})
+	}
+}
+
+func (s *TypesPublicTestSuite) TestSymbolNumber() {
+	c := &catalog.Catalog{Symbols: []catalog.Symbol{
+		{ID: "HD2_First"},
+		{ID: "HD2_SecondMono"},
+		{ID: "HD2_SecondStereo"},
+		{ID: "HD2_ThirdStereo"},
+	}}
+
+	tests := []struct {
+		name  string
+		id    catalog.ModelID
+		want  int
+		found bool
+	}{
+		{
+			name:  "a name the table carries as it stands",
+			id:    "HD2_First",
+			want:  0,
+			found: true,
+		},
+		{
+			name:  "a name the table carries with a mono suffix",
+			id:    "HD2_Second",
+			want:  1,
+			found: true,
+		},
+		{
+			name:  "one carried only in stereo",
+			id:    "HD2_Third",
+			want:  3,
+			found: true,
+		},
+		{
+			name: "a name the table does not carry",
+			id:   "HD2_Nowhere",
+		},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			got, ok := c.SymbolNumber(tt.id)
+
+			s.Require().Equal(tt.found, ok)
+			s.Require().Equal(tt.want, got)
+		})
+	}
+}
+
 func TestTypesPublicTestSuite(
 	t *testing.T,
 ) {

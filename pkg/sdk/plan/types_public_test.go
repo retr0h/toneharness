@@ -167,3 +167,43 @@ func TestRigPublicTestSuite(
 ) {
 	suite.Run(t, new(RigPublicTestSuite))
 }
+
+// Fixtures that the validate tests of this package share.
+
+// newCatalog returns a real *catalog.Catalog holding blocks.
+//
+// No double is needed here: *catalog.Catalog already satisfies plan.BlockLookup,
+// and lookup is the whole of its behaviour. A mock would assert calls into a
+// map, which tests the test rather than the code.
+func newCatalog(
+	blocks ...catalog.Block,
+) *catalog.Catalog {
+	byID := make(map[catalog.ModelID]catalog.Block, len(blocks))
+	for _, b := range blocks {
+		byID[b.ID] = b
+	}
+
+	return &catalog.Catalog{Device: "HX Stomp", DeviceID: 2162694, Blocks: byID}
+}
+
+// testAmp returns a block with one float and one enum parameter.
+func testAmp() catalog.Block {
+	return catalog.Block{
+		ID:       "HD2_AmpTest",
+		Name:     "Test Amp",
+		Category: catalog.CategoryAmp,
+		Stereo:   false,
+		Prov:     catalog.ProvObserved,
+		DSP:      catalog.DSPCost{Mono: 26.67, Stereo: 40.1, Prov: catalog.ProvOfficial},
+		Params: map[string]catalog.Param{
+			"Gain": {
+				Key: "Gain", Label: "Drive", Type: catalog.ParamFloat,
+				Min: 0.0, Max: 1.0, Default: catalog.Float(0.5),
+			},
+			"Mode": {
+				Key: "Mode", Label: "Mode", Type: catalog.ParamEnum,
+				Enum: []string{"Normal", "Bright"}, Default: catalog.Enum("Normal"),
+			},
+		},
+	}
+}

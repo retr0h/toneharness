@@ -28,13 +28,13 @@ import (
 	"github.com/retr0h/toneharness/pkg/sdk/tone"
 )
 
-// TechniqueTestSuite covers writing what an ask stores as what a person says.
-type TechniqueTestSuite struct {
+// RigTestSuite covers writing what an ask stores as what a person says.
+type RigTestSuite struct {
 	suite.Suite
 }
 
 // TestTechnique covers every shape a technique can take.
-func (s *TechniqueTestSuite) TestTechnique() {
+func (s *RigTestSuite) TestTechnique() {
 	at := func(p tone.Position) *tone.Position { return &p }
 	mute := func(m tone.Muting) *tone.Muting { return &m }
 
@@ -96,8 +96,8 @@ func (s *TechniqueTestSuite) TestTechnique() {
 	}
 }
 
-func TestTechniqueTestSuite(
+func TestRigTestSuite(
 	t *testing.T,
 ) {
-	suite.Run(t, new(TechniqueTestSuite))
+	suite.Run(t, new(RigTestSuite))
 }

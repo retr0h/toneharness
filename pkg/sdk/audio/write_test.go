@@ -28,25 +28,25 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// WriteSeamTestSuite covers the three ways the file underneath a kept reading
+// WriteTestSuite covers the three ways the file underneath a kept reading
 // fails.
 //
 // In-package, because the seam it stands its own functions in is unexported: a
 // real *os.File on a temp directory cannot be made to refuse a write or a close
 // on demand, and those are exactly the failures worth reporting rather than
 // swallowing.
-type WriteSeamTestSuite struct {
+type WriteTestSuite struct {
 	suite.Suite
 
 	madeWith func(string) (io.WriteSeeker, error)
 	shutWith func(io.WriteSeeker) error
 }
 
-func (s *WriteSeamTestSuite) SetupTest() {
+func (s *WriteTestSuite) SetupTest() {
 	s.madeWith, s.shutWith = creates, closes
 }
 
-func (s *WriteSeamTestSuite) TearDownTest() {
+func (s *WriteTestSuite) TearDownTest() {
 	creates, closes = s.madeWith, s.shutWith
 }
 
@@ -68,7 +68,7 @@ func (*holds) Seek(int64, int) (int64, error) { return 0, nil }
 // that will not take the samples, and a file that will not close.
 //
 // One method and one table, so a case is a row rather than a file.
-func (s *WriteSeamTestSuite) TestWriteReportsTheFileUnderneath() {
+func (s *WriteTestSuite) TestWriteReportsTheFileUnderneath() {
 	declined := errors.New("the filesystem declined")
 
 	for _, tt := range []struct {
@@ -129,14 +129,14 @@ func (s *WriteSeamTestSuite) TestWriteReportsTheFileUnderneath() {
 // TestClosesLetsGoOfWhatCanBeClosed covers the real closer, which is the one
 // place a destination that cannot be closed is distinguished from one that
 // refuses.
-func (s *WriteSeamTestSuite) TestClosesLetsGoOfWhatCanBeClosed() {
+func (s *WriteTestSuite) TestClosesLetsGoOfWhatCanBeClosed() {
 	// A destination with no Close is nothing to shut, which is every fake here
 	// and not an error.
 	s.Require().NoError(s.shutWith(&holds{}))
 }
 
-func TestWriteSeamTestSuite(
+func TestWriteTestSuite(
 	t *testing.T,
 ) {
-	suite.Run(t, new(WriteSeamTestSuite))
+	suite.Run(t, new(WriteTestSuite))
 }

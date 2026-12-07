@@ -483,6 +483,35 @@ func (s *NamesTestSuite) refuse(
 		}).AnyTimes()
 }
 
+// TestChangedNamesWhatMoved covers reading a probe's answer.
+func (s *NamesTestSuite) TestChangedNamesWhatMoved() {
+	before := plan.Params{
+		"Bass": catalog.Float(0.5), "Treble": catalog.Float(0.5),
+	}
+	after := plan.Params{
+		"Bass": catalog.Float(0.877), "Treble": catalog.Float(0.5),
+	}
+
+	s.Require().Equal([]string{"Bass"}, Changed(before, after))
+	s.Require().Empty(Changed(before, before))
+}
+
+// TestProbingPassesTheDevicesRefusalBack covers the pedal refusing to play
+// the chain back between probes.
+//
+// It has to be put back before each index, so a failure here means every
+// reading after it would have been taken against whatever the last probe
+// left behind.
+func (s *NamesTestSuite) TestProbingPassesTheDevicesRefusalBack() {
+	refused := errors.New("no device on the bus")
+
+	s.pedal.EXPECT().Play(gomock.Any(), gomock.Any()).Return(refused)
+
+	_, err := probe(context.Background(), s.pedal, "/tmp/absent.hlx", 1)
+
+	s.Require().ErrorIs(err, refused)
+}
+
 func TestNamesTestSuite(
 	t *testing.T,
 ) {

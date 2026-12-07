@@ -330,3 +330,56 @@ func TestWritePublicTestSuite(
 ) {
 	suite.Run(t, new(WritePublicTestSuite))
 }
+
+// TestIsProcessorKey covers IsProcessorKey, which says whether a tone entry is a
+// processor and so owns the chain's blocks.
+//
+// Here rather than in the compiler, because both ask and the answer decides which
+// blocks belong to the chain: a processor's `block3` is a chain entry, and a
+// footswitch's or a snapshot's `block3` is what that switch or snapshot does about
+// one. Answered differently in two places, a lift would state the same block twice
+// or drop it.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *WritePublicTestSuite) TestIsProcessorKey() {
+	for _, tt := range []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{name: "the first processor", key: "dsp0", want: true},
+		{name: "the second, which a Stomp also has", key: "dsp1", want: true},
+		{name: "a snapshot is not one", key: "snapshot0"},
+		{name: "nor the footswitches", key: "footswitch"},
+		{name: "nor the global settings", key: "global"},
+		{name: "nor the impulse response table", key: "irUuidTable"},
+		{name: "nothing at all is not one", key: ""},
+	} {
+		s.Run(tt.name, func() {
+			s.Require().Equal(tt.want, preset.IsProcessorKey(tt.key))
+		})
+	}
+}
+
+// TestIsBlockKey covers IsBlockKey, which says whether an entry inside a
+// processor is a chain block rather than its routing.
+func (s *WritePublicTestSuite) TestIsBlockKey() {
+	for _, tt := range []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{name: "the first block", key: "block0", want: true},
+		{name: "a two-figure one", key: "block15", want: true},
+		{name: "the word on its own is not one", key: "block"},
+		{name: "a block of nothing numbered is not one", key: "blockA"},
+		{name: "an input is routing", key: "inputA"},
+		{name: "so is the split", key: "split"},
+		{name: "a cabinet a dual block points at is not a chain block", key: "cab0"},
+		{name: "nothing at all is not one", key: ""},
+	} {
+		s.Run(tt.name, func() {
+			s.Require().Equal(tt.want, preset.IsBlockKey(tt.key))
+		})
+	}
+}

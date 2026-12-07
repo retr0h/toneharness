@@ -17,6 +17,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 // FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 // DEALINGS IN THE SOFTWARE.
+
 package compile
 
 import (
@@ -27,16 +28,19 @@ import (
 	"github.com/retr0h/toneharness/pkg/sdk/catalog"
 )
 
-// PlacementTestSuite covers where a block the person did not write goes.
+// FillTestSuite covers the steps of fill.go that the exported surface cannot
+// reach one at a time.
+type FillTestSuite struct {
+	suite.Suite
+}
+
+// The placement tests cover where a block the person did not write goes.
 //
 // Task 278, and the thing that made it hard to see. Position is not
 // decoration: a cabinet behind an equaliser puts the speaker simulation after
 // the equaliser that was meant to shape it, and it moves every block after the
 // amplifier one place, which is what made three footswitches look bound to the
 // wrong blocks.
-type PlacementTestSuite struct {
-	suite.Suite
-}
 
 // kinds names the category of each block, so a case reads as a chain.
 func kinds(
@@ -65,7 +69,7 @@ func chainOf(
 // TestInsert covers which side of the amplifier a filled block lands on.
 //
 // One method and one table, so a case is a row rather than a file.
-func (s *PlacementTestSuite) TestInsert() {
+func (s *FillTestSuite) TestInsert() {
 	for _, tt := range []struct {
 		name string
 		// chain is the chain before the block goes in.
@@ -139,7 +143,7 @@ func (s *PlacementTestSuite) TestInsert() {
 }
 
 // TestAmplifierAt covers finding the amplifier a cabinet belongs to.
-func (s *PlacementTestSuite) TestAmplifierAt() {
+func (s *FillTestSuite) TestAmplifierAt() {
 	for _, tt := range []struct {
 		name  string
 		chain []catalog.Category
@@ -171,50 +175,95 @@ func (s *PlacementTestSuite) TestAmplifierAt() {
 	}
 }
 
-// TestAfterTheAmp covers the implied cabinet, which is the one an amplifier
-// names when a rig names none.
-func (s *PlacementTestSuite) TestAfterTheAmp() {
+// The spliced tests cover making room for a block the corpus added.
+//
+// The list it splices into runs parallel to the chain, so what goes in has to
+// land at the same index the block did. A nil there used to be hardcoded, which
+// dropped the bypass for every block inserted ahead of the amplifier: the
+// report said bypassed and the plan said enabled, and every drive goes ahead of
+// the amplifier.
+
+// TestSpliced covers where the entry lands and that it is the one given.
+func (s *FillTestSuite) TestSpliced() {
+	off := &wanted{bypassed: true}
+
 	for _, tt := range []struct {
-		name  string
-		chain []catalog.Category
-		// wants is how many entries the parallel slice holds. Shorter than
-		// the chain is what a caller that has added blocks of its own leaves,
-		// and the gap is then appended rather than indexed.
-		wants int
-		want  []catalog.Category
+		name string
+		said []*wanted
+		at   int
+		with *wanted
+
+		want int
+		// which index must hold the entry that was passed in.
+		holding int
 	}{
 		{
-			name:  "ahead of everything the rig wrote after its amplifier",
-			chain: []catalog.Category{catalog.CategoryAmp, catalog.CategoryEQ},
-			wants: 2,
-			want: []catalog.Category{
-				catalog.CategoryAmp, catalog.CategoryCab, catalog.CategoryEQ,
-			},
+			// Ahead of the amplifier, which is where a drive goes.
+			name:    "spliced into the middle",
+			said:    []*wanted{nil, nil},
+			at:      1,
+			with:    off,
+			want:    3,
+			holding: 1,
 		},
 		{
-			name:  "a settings slice shorter than the chain",
-			chain: []catalog.Category{catalog.CategoryDrive, catalog.CategoryAmp},
-			wants: 0,
-			want: []catalog.Category{
-				catalog.CategoryDrive, catalog.CategoryAmp, catalog.CategoryCab,
-			},
+			name:    "spliced at the front",
+			said:    []*wanted{nil, nil},
+			with:    off,
+			want:    3,
+			holding: 0,
+		},
+		{
+			// Past the end, which is the guard rather than a case fill can
+			// reach: it refuses an empty chain, and an amplifier it found has
+			// an index inside the chain. Kept because the alternative is a
+			// slice read off its end.
+			name:    "spliced past the end",
+			said:    []*wanted{nil},
+			at:      9,
+			with:    off,
+			want:    2,
+			holding: 1,
+		},
+		{
+			// A block nobody is bypassing, which is what a word seating one
+			// looks like. The nil still has to take a position, or every
+			// index after it names the wrong block.
+			name:    "spliced with nothing to say",
+			said:    []*wanted{nil, nil},
+			at:      1,
+			want:    3,
+			holding: -1,
 		},
 	} {
 		s.Run(tt.name, func() {
-			got, kept := afterTheAmp(
-				chainOf(tt.chain...),
-				make([]*wanted, tt.wants),
-				catalog.Block{Category: catalog.CategoryCab})
+			got := spliced(tt.said, tt.at, tt.with)
 
-			s.Require().Equal(tt.want, kinds(got))
-			s.Require().Len(kept, tt.wants+1)
+			s.Require().Len(got, tt.want)
+
+			if tt.holding < 0 {
+				for i, one := range got {
+					s.Require().Nil(one, "index %d", i)
+				}
+
+				return
+			}
+
+			s.Require().Same(tt.with, got[tt.holding],
+				"the entry has to land where the block did")
+
+			for i, one := range got {
+				if i != tt.holding {
+					s.Require().Nil(one, "index %d", i)
+				}
+			}
 		})
 	}
 }
 
-func TestPlacementTestSuite(
+func TestFillTestSuite(
 	t *testing.T,
 ) {
 	t.Parallel()
-	suite.Run(t, new(PlacementTestSuite))
+	suite.Run(t, new(FillTestSuite))
 }

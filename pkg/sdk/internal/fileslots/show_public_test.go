@@ -23,8 +23,6 @@ package fileslots_test
 import (
 	"bytes"
 	"context"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,24 +38,10 @@ import (
 	"github.com/retr0h/toneharness/pkg/sdk/tone"
 )
 
-type FileslotsPublicTestSuite struct {
+// ShowPublicTestSuite covers reading one slot of a file, or one preset file,
+// as a rig.
+type ShowPublicTestSuite struct {
 	suite.Suite
-}
-
-func fixture(
-	name string,
-) string {
-	return filepath.Join("testdata", name)
-}
-
-func catalogPath() string { return fixture("catalog.json") }
-
-// cancelled is a context whose caller has already stopped waiting.
-func cancelled() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	return ctx
 }
 
 // flows are the operations, naming gear against the catalog at path. An empty
@@ -77,24 +61,6 @@ func flows(
 	).AnyTimes()
 
 	return &fileslots.Flows{Catalogs: c}
-}
-
-// did flattens what a write reported, so a test can assert on the facts of it
-// without also asserting on how a terminal paints them.
-func did(
-	c result.Change,
-) string {
-	parts := []string{
-		string(c.Action),
-		slotpkg.Label(c.To.Slot), c.To.Name,
-		c.Replaced, c.Path,
-	}
-
-	if c.From != nil {
-		parts = append(parts, slotpkg.Label(c.From.Slot), c.From.Name)
-	}
-
-	return strings.Join(append(parts, c.Kept...), " ")
 }
 
 // said renders a reading the way something displaying one would.
@@ -125,111 +91,8 @@ func said(
 	return r.Name + "\n" + buf.String()
 }
 
-// TestList covers what one setlist of a file holds.
-func (s *FileslotsPublicTestSuite) TestList() {
-	tests := []struct {
-		name    string
-		ctx     context.Context
-		path    string
-		setlist int
-		// what the setlist is called, and how many slots it answers with.
-		called  string
-		slots   int
-		used    int
-		holding []string
-		errText string
-	}{
-		{
-			// Every slot, including the ones holding nothing. A device
-			// answers for all of them either way, and which to show is the
-			// renderer's decision rather than this one's.
-			name:    "what a setlist holds",
-			path:    fixture("setlist.hls"),
-			called:  "Test Setlist",
-			slots:   4,
-			used:    3,
-			holding: []string{"First", "New Preset"},
-		},
-		{
-			name:    "one setlist out of a bundle",
-			path:    fixture("bundle.hlb"),
-			setlist: 1,
-			called:  "Second Setlist",
-			slots:   1,
-			used:    1,
-			holding: []string{"Only"},
-		},
-		{
-			// A slot that is there and holds no chain, which is a different
-			// thing from a setlist with no slots in it.
-			name:  "a setlist whose slots hold nothing",
-			path:  fixture("broken.hls"),
-			slots: 1,
-		},
-		{name: "a file that is not there", path: fixture("nope.hls"), errText: "opening"},
-		{
-			// A file that opens and is not a setlist fails at the read
-			// rather than at the open, and both have to be reported.
-			name:    "a file that is not a setlist",
-			path:    fixture("notasetlist.hls"),
-			errText: "reading",
-		},
-		{
-			name:    "a setlist a bundle does not hold",
-			path:    fixture("setlist.hls"),
-			setlist: 9,
-			errText: "no such slot",
-		},
-		{
-			name:    "a caller who stopped waiting",
-			ctx:     cancelled(),
-			path:    fixture("setlist.hls"),
-			errText: context.Canceled.Error(),
-		},
-	}
-
-	for _, tt := range tests {
-		s.Run(tt.name, func() {
-			ctx := tt.ctx
-			if ctx == nil {
-				ctx = context.Background()
-			}
-
-			// No expectation on the catalog. A listing says which blocks a
-			// slot holds and naming them is the renderer's, so reaching for a
-			// catalog fails the row.
-			f := &fileslots.Flows{Catalogs: slotmocks.NewMockCatalogs(gomock.NewController(s.T()))}
-
-			listing, err := f.List(ctx, tt.path, tt.setlist)
-
-			if tt.errText != "" {
-				s.Require().ErrorContains(err, tt.errText)
-
-				return
-			}
-
-			s.Require().NoError(err)
-			s.Require().Len(listing.Slots, tt.slots)
-			s.Require().Equal(tt.used, listing.Used())
-
-			if tt.called != "" {
-				s.Require().Equal(tt.called, listing.Name)
-			}
-
-			named := make([]string, 0, len(listing.Slots))
-			for _, h := range listing.Slots {
-				named = append(named, h.Name)
-			}
-
-			for _, want := range tt.holding {
-				s.Require().Contains(named, want)
-			}
-		})
-	}
-}
-
 // TestShow covers reading one slot of a file as a rig.
-func (s *FileslotsPublicTestSuite) TestShow() {
+func (s *ShowPublicTestSuite) TestShow() {
 	tests := []struct {
 		name string
 		ctx  context.Context
@@ -332,7 +195,7 @@ func (s *FileslotsPublicTestSuite) TestShow() {
 }
 
 // TestShowFile covers reading a standalone preset as a rig.
-func (s *FileslotsPublicTestSuite) TestShowFile() {
+func (s *ShowPublicTestSuite) TestShowFile() {
 	tests := []struct {
 		name     string
 		ctx      context.Context
@@ -400,8 +263,8 @@ func (s *FileslotsPublicTestSuite) TestShowFile() {
 	}
 }
 
-func TestFileslotsPublicTestSuite(
+func TestShowPublicTestSuite(
 	t *testing.T,
 ) {
-	suite.Run(t, new(FileslotsPublicTestSuite))
+	suite.Run(t, new(ShowPublicTestSuite))
 }

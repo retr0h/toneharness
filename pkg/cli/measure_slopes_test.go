@@ -398,6 +398,50 @@ func (s *SlopesTestSuite) TestRatioSaysWhichKindOfDisagreementItIs() {
 	}
 }
 
+// TestDescribes covers each verdict a straightness earns.
+//
+// One method and one table, so a case is a row rather than a file.
+//
+// The comparison prints a ratio between a committed slope and a live one, and a
+// ratio has two explanations: the rig changed, or the committed figure is a line
+// through a curve that is not one. This is what tells them apart.
+func (s *SlopesTestSuite) TestDescribes() {
+	for _, tt := range []struct {
+		name     string
+		straight float64
+		want     string
+	}{
+		{
+			// A cabinet's LowCut, which is both the largest lever in the
+			// library and almost perfectly linear. A ratio against this one
+			// means what it says.
+			name: "a line that fits", straight: 0.97, want: "0.97",
+		},
+		{
+			name: "exactly the floor", straight: 0.8, want: "0.80",
+		},
+		{
+			// An amplifier's Mid Freq reads 0.02 and a filter's Envelope 0.05.
+			// A slope here is arithmetic on a number with no meaning, so a
+			// ratio against it is not a disagreement about the rig.
+			name: "a line through a curve", straight: 0.02, want: "0.02 NONE",
+		},
+		{
+			// Every list reads zero and is right to: twelve microphones have no
+			// order for a line to run through. Those are compared rather than
+			// solved.
+			name: "a list, which has no order", straight: 0, want: "0.00 NONE",
+		},
+		{
+			name: "between the two", straight: 0.46, want: "0.46 poor",
+		},
+	} {
+		s.Run(tt.name, func() {
+			s.Require().Equal(tt.want, describes(tt.straight))
+		})
+	}
+}
+
 func TestSlopesTestSuite(
 	t *testing.T,
 ) {

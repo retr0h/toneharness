@@ -29,7 +29,9 @@ import (
 	"github.com/retr0h/toneharness/pkg/sdk/internal/catalogen"
 )
 
-// StalePublicTestSuite covers the catalog going out of date quietly.
+// StalePublicTestSuite covers the catalog going out of date quietly. It checks
+// each embedded catalog against the installed HX Edit release, a concern that
+// no single production file owns.
 type StalePublicTestSuite struct {
 	suite.Suite
 }

@@ -28,6 +28,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/retr0h/toneharness/pkg/sdk/audio"
 	"github.com/retr0h/toneharness/pkg/sdk/catalog"
 	"github.com/retr0h/toneharness/pkg/sdk/measured"
 )
@@ -616,4 +617,291 @@ func (s *MeasuredPublicTestSuite) TestEveryShippedReadingNamesARunTheFileHolds()
 	one, from := lib.RunOf(measured.Block{})
 	s.Require().False(from, "a reading naming no run is not a record")
 	s.Require().Equal(lib.Baseline, one.Baseline)
+}
+
+// TestSpectralWeighsHarmonics covers the weight itself.
+func (s *MeasuredPublicTestSuite) TestSpectralWeighsHarmonics() {
+	// At one, like a band share, because it is reported on the same scale: a
+	// block's reading and a genre's displacement are both hundredths of the
+	// energy.
+	s.Require().InDelta(1.0, measured.Spectral().Harmonics, 1e-12)
+
+	// And kept for a bass, where the low and high bands are dropped. Those
+	// two are dead on this corpus and harmonics is not: four of the eleven
+	// genres displace it past what the figure can claim.
+	s.Require().InDelta(
+		1.0, measured.SpectralFor("bass").Harmonics, 1e-12)
+}
+
+// TestHarmonicsCountsTowardTheDistance covers the ranking reading it.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasuredPublicTestSuite) TestHarmonicsCountsTowardTheDistance() {
+	lib := measured.Library{Blocks: map[string]measured.Block{
+		// Two blocks reading the same spectrum, differing only on harmonics.
+		"Clean": {
+			ID: "Clean", Category: "drive",
+			Figures: measured.Figures{
+				Centroid: 150, Mid: 9, Level: -20, Harmonics: s.held(10),
+			},
+		},
+		"Dirty": {
+			ID: "Dirty", Category: "drive",
+			Figures: measured.Figures{
+				Centroid: 150, Mid: 9, Level: -20, Harmonics: s.held(40),
+			},
+		},
+		// And one with no reading of it at all, which is what a sweep taken
+		// before the figure existed holds.
+		"Older": {
+			ID: "Older", Category: "drive",
+			Figures: measured.Figures{Centroid: 150, Mid: 9, Level: -20},
+		},
+	}}
+
+	for _, tt := range []struct {
+		name string
+		want measured.Figures
+		by   measured.Weights
+		// nearer is two blocks the first of which must rank strictly nearer.
+		nearer [2]string
+		// alike is two that must rank identically.
+		alike [2]string
+	}{
+		{
+			name:   "a target asking for few harmonics reaches the clean one",
+			want:   measured.Figures{Centroid: 150, Mid: 9, Harmonics: s.held(12)},
+			by:     measured.SpectralFor("bass"),
+			nearer: [2]string{"Clean", "Dirty"},
+		},
+		{
+			name:   "and one asking for many reaches the other",
+			want:   measured.Figures{Centroid: 150, Mid: 9, Harmonics: s.held(38)},
+			by:     measured.SpectralFor("bass"),
+			nearer: [2]string{"Dirty", "Clean"},
+		},
+		{
+			// The weight at zero is the whole of what it used to be, so two
+			// blocks differing only on harmonics rank alike.
+			name:  "unweighed, the two are the same block",
+			want:  measured.Figures{Centroid: 150, Mid: 9, Harmonics: s.held(38)},
+			by:    measured.Weights{Centroid: 1.0 / 1000.0, Mid: 1},
+			alike: [2]string{"Clean", "Dirty"},
+		},
+		{
+			// A reading with no harmonics is not a reading of none: the axis
+			// is passed over rather than scored as a miss, which is what
+			// `displacedTo` does for a figure one side carries and the other
+			// does not.
+			//
+			// So it can out-rank a block that genuinely matches, and that is
+			// a state no shipped reading is in: all 613 usable blocks in the
+			// committed library carry harmonics, and so does its baseline.
+			// Counting an absent one as zero instead would put every one of
+			// those 613 at 38 points of distance from a target asking for any
+			// harmonics at all, which is the failure worth avoiding.
+			name:   "a block with no reading of it is not scored on it",
+			want:   measured.Figures{Centroid: 150, Mid: 9, Harmonics: s.held(38)},
+			by:     measured.SpectralFor("bass"),
+			nearer: [2]string{"Older", "Dirty"},
+		},
+		{
+			// And the other way: a target with no reading cannot ask for one.
+			name:  "a target with no reading of it asks nothing of it",
+			want:  measured.Figures{Centroid: 150, Mid: 9},
+			by:    measured.SpectralFor("bass"),
+			alike: [2]string{"Clean", "Dirty"},
+		},
+	} {
+		s.Run(tt.name, func() {
+			at := map[string]float64{}
+			for _, m := range lib.Nearest("drive", tt.want, tt.by) {
+				at[m.ID] = m.Distance
+			}
+
+			if tt.nearer[0] != "" {
+				s.Require().Less(at[tt.nearer[0]], at[tt.nearer[1]],
+					"%s ranks nearer than %s", tt.nearer[0], tt.nearer[1])
+
+				return
+			}
+
+			s.Require().InDelta(
+				at[tt.alike[0]], at[tt.alike[1]], 1e-12,
+				"%s and %s rank alike", tt.alike[0], tt.alike[1])
+		})
+	}
+}
+
+// held is a reading of one figure, as a pointer.
+func (s *MeasuredPublicTestSuite) held(
+	at float64,
+) *float64 {
+	return &at
+}
+
+// TestOf covers which field a figure key means.
+//
+// One method and one table, so a case is a row rather than a file. Every key
+// the corpus names, because this is the one owner of the question and three
+// readers had the switch written out before it.
+func (s *MeasuredPublicTestSuite) TestOf() {
+	full := measured.Figures{
+		Centroid: 150, Level: -20, Low: 90, Mid: 9, High: 0.3,
+		Harmonics: s.held(37.8), Dynamics: s.held(6.1), Lean: s.held(0.88),
+		Transient: s.held(0.74), Decay: s.held(0.41),
+	}
+
+	for _, tt := range []struct {
+		key  audio.Figure
+		want float64
+	}{
+		{audio.KeyCentroid, 150},
+		{audio.KeyLevel, -20},
+		{audio.KeyLow, 90},
+		{audio.KeyMid, 9},
+		{audio.KeyHigh, 0.3},
+		{audio.KeyHarmonics, 37.8},
+		{audio.KeyDynamics, 6.1},
+		{audio.KeyLean, 0.88},
+		{audio.KeyTransient, 0.74},
+		{audio.KeyDecay, 0.41},
+		// A key nothing names, which reads as the centroid: the figure every
+		// reading carries and the one a caller with no key means.
+		{audio.Figure("not-a-figure"), 150},
+	} {
+		s.Run(string(tt.key), func() {
+			s.Require().InDelta(tt.want, measured.Of(full, tt.key), 1e-9)
+		})
+	}
+
+	// And a reading carrying none of the five that may be absent reads them
+	// as zero, which every caller handles by the span it leaves rather than
+	// by the value.
+	bare := measured.Figures{Centroid: 150}
+	for _, key := range []audio.Figure{
+		audio.KeyHarmonics, audio.KeyDynamics, audio.KeyLean,
+		audio.KeyTransient, audio.KeyDecay,
+	} {
+		s.Require().Zero(measured.Of(bare, key), string(key))
+	}
+}
+
+// TestOrZeroAndPair covers the two readers of a figure that may be absent.
+func (s *MeasuredPublicTestSuite) TestOrZeroAndPair() {
+	held := 37.8
+
+	s.Require().InDelta(37.8, measured.OrZero(&held), 1e-9)
+	s.Require().Zero(measured.OrZero(nil))
+
+	mine, theirs, both := measured.Pair(&held, &held)
+	s.Require().True(both)
+	s.Require().InDelta(37.8, mine, 1e-9)
+	s.Require().InDelta(37.8, theirs, 1e-9)
+
+	_, _, both = measured.Pair(&held, nil)
+	s.Require().False(both)
+
+	_, _, both = measured.Pair(nil, &held)
+	s.Require().False(both)
+}
+
+// TestResolvesIsTheSmallestDistanceWorthActingOn covers the bar a choice has
+// to clear.
+//
+// One method and one table, so a case is a row rather than a file. Task 267:
+// `Nearest` always answers and answering is not choosing, so something has to
+// say how near is near enough to have been chosen.
+func (s *MeasuredPublicTestSuite) TestResolvesIsTheSmallestDistanceWorthActingOn() {
+	for _, tt := range []struct {
+		name string
+		by   measured.Weights
+		want float64
+	}{
+		{
+			// A bass: the centroid at a thousandth of a hertz, the midrange
+			// and harmonics at a point each. The root of three terms, two of
+			// which are one.
+			name: "a bass, weighed on three figures",
+			by:   measured.SpectralFor("bass"),
+			want: 1.4142139159264415,
+		},
+		{
+			// Everything the default weighs, which is five figures.
+			name: "and everything Spectral carries",
+			by:   measured.Spectral(),
+			want: 2.0000002499999843,
+		},
+		{
+			name: "one figure alone",
+			by:   measured.Weights{Mid: 1},
+			want: 1,
+		},
+		{
+			// A caller weighing loudness gets an answer rather than a
+			// silence, in the tenth of a decibel a level is held to.
+			name: "loudness, in the places a level claims",
+			by:   measured.Weights{Level: 1},
+			want: 0.1,
+		},
+		{
+			// Nothing weighed means no distance means anything, which is
+			// what a ranking on no axes answers.
+			name: "nothing weighed at all",
+			by:   measured.Weights{},
+		},
+	} {
+		s.Run(tt.name, func() {
+			s.Require().InDelta(tt.want, tt.by.Resolves(), 1e-9)
+		})
+	}
+}
+
+// TestSpectralFor covers dropping the axes an instrument cannot use.
+func (s *MeasuredPublicTestSuite) TestSpectralFor() {
+	tests := []struct {
+		name       string
+		instrument string
+		// flat is whether the low and high bands carry no weight.
+		flat bool
+	}{
+		{
+			// The high band displaces by exactly 0.00 across all eleven
+			// genres the bass corpus can aim at, because a bass stem holds
+			// almost nothing above 2kHz, and the three shares sum to one so
+			// the low band then says nothing the mid band has not.
+			name:       "a bass is ranked on its centroid and its midrange",
+			instrument: "bass", flat: true,
+		},
+		{
+			name:       "the case it is written in does not matter",
+			instrument: "BASS", flat: true,
+		},
+		{
+			// Only the bass corpus has been measured, so only the bass case
+			// is a reading. A guitar's centre of gravity sits an octave up
+			// and its high band is not dead.
+			name:       "an instrument nobody measured keeps every axis",
+			instrument: "guitar", flat: false,
+		},
+		{name: "and so does none at all", instrument: "", flat: false},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			got := measured.SpectralFor(tt.instrument)
+
+			s.Require().Equal(measured.Spectral().Centroid, got.Centroid,
+				"the centroid is weighed whatever the instrument")
+
+			if tt.flat {
+				s.Require().Zero(got.Low)
+				s.Require().Zero(got.High)
+
+				return
+			}
+
+			s.Require().Equal(measured.Spectral(), got)
+		})
+	}
 }
