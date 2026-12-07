@@ -546,15 +546,18 @@ A test file is named for the production file it tests. Where tests grow too
 large to read, split the production file first so each test file keeps a
 counterpart, rather than splitting tests away from the file they cover.
 
-Two kinds of test file are named for something else, and both are deliberate.
+Three kinds of test file are named for something else, and each is deliberate.
 `export_test.go` is Go's own idiom for reaching a package's internals from an
-external test, and is named that because the compiler says so. And a few tests
+external test, and is named that because the compiler says so. A test behind a
+build tag, such as `device`, needs a file of its own, because Go applies the tag
+to the whole file, and the production file's test file already holds the tests
+that run without it. Name it for what it does on the hardware. And a few tests
 cover a concern no single file owns: a round trip through a reader and a writer,
 a walk over every rig that ships, a contract loaded and checked against the
 types generated from it. Those are named for the concern.
 
-Both kinds are a decision somebody made rather than a file that drifted, so name
-a test file for what it covers and say why when it is the second kind.
+Each kind is a decision somebody made rather than a file that drifted, so name a
+test file for what it covers and say why when it is not `export_test.go`.
 
 ### Errors live with whoever produces them
 
