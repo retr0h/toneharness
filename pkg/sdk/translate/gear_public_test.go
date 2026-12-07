@@ -642,6 +642,12 @@ func (s *GearPublicTestSuite) TestAsHeld() {
 // The arithmetic is the whole of it: a genre is measured off finished records
 // and a block off a dry signal pushed through it, so the genre's own figures do
 // not subtract from a block's. Its displacement from other records does.
+//
+// It also covers which end of its own range a genre aims at. The middle is what
+// every genre shares: ten of the eleven this corpus can aim at displace between
+// 0.2 and 6.4 points from one baseline, against a field of blocks 50 points
+// wide. So a figure a word points at aims at the edge of the genre's own
+// distribution instead, and the word says which edge.
 func (s *GearPublicTestSuite) TestDisplacedTo() {
 	baseline := measured.Figures{Low: 90, Mid: 9, High: 0.3, Centroid: 155}
 
@@ -653,6 +659,11 @@ func (s *GearPublicTestSuite) TestDisplacedTo() {
 		bare bool
 		// want is the target this produces.
 		want measured.Figures
+		// shipped is a genre that ships, for the rows about which edge of its
+		// own range it aims at, and up whether the word on its mid band points
+		// at more of it or less.
+		shipped string
+		up      bool
 	}{
 		{
 			// Shares convert and the centroid does not. A genre holds a share of
@@ -748,8 +759,46 @@ func (s *GearPublicTestSuite) TestDisplacedTo() {
 			},
 			want: measured.Figures{Low: 90, Mid: 9, High: 0.3, Centroid: 165},
 		},
+		{
+			// punk earns mid-forward, so it aims at the top of its own mid
+			// range, 0.237 rather than the 0.114 in the middle.
+			name:    "punk",
+			shipped: "punk",
+			up:      true,
+		},
+		{
+			// grunge earns scooped, which is the same comparison the other
+			// way, so it aims at the bottom.
+			name:    "grunge",
+			shipped: "grunge",
+			up:      false,
+		},
 	} {
 		s.Run(tt.name, func() {
+			if tt.shipped != "" {
+				got, ok := audio.ShippedGenre(tt.shipped)
+				s.Require().True(ok)
+
+				// Against a baseline of nothing, so what comes back is the
+				// displacement itself rather than a point.
+				at := translate.DisplacedToward(got, measured.Figures{})
+
+				// The spread the genre's own records cover, in the units a
+				// block is measured in.
+				edge := got.Across.Mid.High
+				if !tt.up {
+					edge = got.Across.Mid.Low
+				}
+
+				want := 100 * (edge - got.Elsewhere[audio.KeyMid])
+
+				s.Require().InDelta(want, at.Mid, 1e-6,
+					"%s did not aim at the %s of its own range", tt.shipped,
+					map[bool]string{true: "top", false: "bottom"}[tt.up])
+
+				return
+			}
+
 			was := baseline
 			if !tt.bare {
 				held := 37.794

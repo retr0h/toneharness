@@ -28,17 +28,17 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// PresetShapeTestSuite covers a device answering with the wrong shape.
+// PresetTestSuite covers a device answering with the wrong shape.
 //
 // Everything here comes off a wire, so nothing about it is guaranteed. A
 // malformed answer must produce an empty reading rather than a panic, because
 // the alternative is a crash mid-session on hardware somebody is playing.
-type PresetShapeTestSuite struct {
+type PresetTestSuite struct {
 	suite.Suite
 }
 
 // encode renders a document the way a device would.
-func (s *PresetShapeTestSuite) encode(
+func (s *PresetTestSuite) encode(
 	doc any,
 ) []byte {
 	var buf bytes.Buffer
@@ -61,7 +61,7 @@ func footswitch(
 }
 
 // TestDecodePreset reads a preset a device sent, however it is shaped.
-func (s *PresetShapeTestSuite) TestDecodePreset() {
+func (s *PresetTestSuite) TestDecodePreset() {
 	tests := []struct {
 		name string
 		doc  map[int8]any
@@ -242,7 +242,7 @@ func (s *PresetShapeTestSuite) TestDecodePreset() {
 // TestNarrow reads a value in whichever width it arrived in. MessagePack
 // carries a number in the narrowest form that holds it, so the same parameter
 // arrives differently from one preset to the next.
-func (s *PresetShapeTestSuite) TestNarrow() {
+func (s *PresetTestSuite) TestNarrow() {
 	tests := []struct {
 		name string
 		in   any
@@ -269,39 +269,8 @@ func (s *PresetShapeTestSuite) TestNarrow() {
 	}
 }
 
-// TestAsFloat reads a number of any width. A tempo arrives as a float in one
-// preset and as an integer in another.
-func (s *PresetShapeTestSuite) TestAsFloat() {
-	tests := []struct {
-		name string
-		in   any
-		want float64
-		ok   bool
-	}{
-		{name: "a double-width float", in: 1.5, want: 1.5, ok: true},
-		{name: "a single-width float", in: float32(2.5), want: 2.5, ok: true},
-		{name: "a one-byte integer", in: int8(3), want: 3, ok: true},
-		{name: "an eight-byte integer", in: int64(4), want: 4, ok: true},
-		{name: "an unsigned byte", in: uint8(5), want: 5, ok: true},
-		{name: "eight unsigned bytes", in: uint64(6), want: 6, ok: true},
-		{name: "something that is not a number", in: "text"},
-	}
-
-	for _, tt := range tests {
-		s.Run(tt.name, func() {
-			got, ok := asFloat(tt.in)
-
-			s.Require().Equal(tt.ok, ok)
-
-			if tt.ok {
-				s.Require().InDelta(tt.want, got, 0.001)
-			}
-		})
-	}
-}
-
-func TestPresetShapeTestSuite(
+func TestPresetTestSuite(
 	t *testing.T,
 ) {
-	suite.Run(t, new(PresetShapeTestSuite))
+	suite.Run(t, new(PresetTestSuite))
 }

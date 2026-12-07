@@ -125,6 +125,70 @@ func (s *HelpPublicTestSuite) TestRenderTheHelpPage() {
 	}
 }
 
+// TestSetTheme covers picking one by name.
+//
+// The language itself is private: how a table is drawn and what a colour
+// resolves to belong to whoever draws them. What is public is picking a theme
+// and the two marks a command needs, because those are the things a command
+// configures rather than paints.
+func (s *HelpPublicTestSuite) TestSetTheme() {
+	restore := cli.ActiveTheme().Name
+	defer func() { cli.SetTheme(restore) }()
+
+	tests := []struct {
+		name  string
+		theme string
+		want  bool
+	}{
+		{name: "one there is", theme: "tube", want: true},
+		{name: "one there is not", theme: "no such theme"},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.Require().Equal(tt.want, cli.SetTheme(tt.theme))
+
+			if tt.want {
+				s.Require().Equal(tt.theme, cli.ActiveTheme().Name)
+			}
+		})
+	}
+}
+
+// TestThemeNames covers listing what there is to pick from.
+//
+// The default comes first, because a help page shows it that way and a flag
+// that offered them in map order would shuffle between runs.
+func (s *HelpPublicTestSuite) TestThemeNames() {
+	got := cli.ThemeNames()
+
+	s.Require().NotEmpty(got)
+	s.Require().Equal(cli.ThemeNames(), got)
+
+	for _, name := range got {
+		s.Require().True(cli.SetTheme(name), "%s is offered but unknown", name)
+	}
+
+	s.Require().True(cli.SetTheme(got[0]))
+}
+
+// TestFailurePrefix covers the mark that goes in front of an error line.
+//
+// Whatever reports the error prints it; this is what makes that line read in
+// this project's voice rather than the framework's.
+func (s *HelpPublicTestSuite) TestFailurePrefix() {
+	var buf bytes.Buffer
+
+	s.Require().NotEmpty(cli.FailurePrefix(&buf))
+}
+
+// TestBanner covers the heading a help page opens with.
+func (s *HelpPublicTestSuite) TestBanner() {
+	var buf bytes.Buffer
+
+	s.Require().NotEmpty(cli.Banner(&buf))
+}
+
 func TestHelpPublicTestSuite(
 	t *testing.T,
 ) {

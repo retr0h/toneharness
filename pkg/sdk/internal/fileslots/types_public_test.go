@@ -38,6 +38,25 @@ import (
 	slotpkg "github.com/retr0h/toneharness/pkg/sdk/slot"
 )
 
+// fixture, catalogPath and cancelled are shared by every suite in this
+// package.
+
+func fixture(
+	name string,
+) string {
+	return filepath.Join("testdata", name)
+}
+
+func catalogPath() string { return fixture("catalog.json") }
+
+// cancelled is a context whose caller has already stopped waiting.
+func cancelled() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	return ctx
+}
+
 // TypesPublicTestSuite covers standing something else in for a collaborator.
 //
 // Every other suite here leaves the collaborators on Flows nil and gets the

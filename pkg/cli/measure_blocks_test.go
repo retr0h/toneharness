@@ -41,13 +41,15 @@ import (
 	"github.com/retr0h/toneharness/pkg/sdk/rig"
 )
 
-// MeasureRunTestSuite covers a campaign end to end, with a pedal that answers
-// from memory and a bench that hands back a tone.
-type MeasureRunTestSuite struct {
+// MeasureBlocksTestSuite covers measuring blocks: a campaign end to end, with
+// a pedal that answers from memory and a bench that hands back a tone, and the
+// bookkeeping a campaign is mostly made of, without the hardware.
+type MeasureBlocksTestSuite struct {
 	suite.Suite
 
 	ctrl  *gomock.Controller
 	pedal *mocks.MockPedal
+	cat   *catalog.Catalog
 	out   string
 	dry   string
 	// playing is what the device answers that it is holding. Every model the
@@ -56,7 +58,7 @@ type MeasureRunTestSuite struct {
 	playing plan.Plan
 }
 
-func (s *MeasureRunTestSuite) SetupTest() {
+func (s *MeasureBlocksTestSuite) SetupTest() {
 	s.ctrl = gomock.NewController(s.T())
 	s.pedal = mocks.NewMockPedal(s.ctrl)
 	// Every measuring command asks the client which models the attached
@@ -86,6 +88,7 @@ func (s *MeasureRunTestSuite) SetupTest() {
 	cat, err := catalog.BuiltIn()
 	s.Require().NoError(err)
 
+	s.cat = cat
 	s.playing = plan.Plan{Name: "measuring"}
 	for id := range cat.Blocks {
 		s.playing.Blocks = append(s.playing.Blocks,
@@ -322,7 +325,7 @@ func routedPlan() plan.Plan {
 }
 
 // compiles makes the pedal build any preset it is asked for.
-func (s *MeasureRunTestSuite) compiles() {
+func (s *MeasureBlocksTestSuite) compiles() {
 	s.pedal.EXPECT().
 		Compile(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, in sdk.Compile) (sdk.Built, error) {
@@ -342,7 +345,7 @@ func (s *MeasureRunTestSuite) compiles() {
 // stops before it has measured anything.
 //
 // One method and one table, so a case is a row rather than a file.
-func (s *MeasureRunTestSuite) TestMeasureBlocks() {
+func (s *MeasureBlocksTestSuite) TestMeasureBlocks() {
 	for _, tt := range []struct {
 		name string
 		then func()
@@ -961,7 +964,7 @@ func (s *MeasureRunTestSuite) TestMeasureBlocks() {
 	}
 }
 
-func (s *MeasureRunTestSuite) read() measured.Library {
+func (s *MeasureBlocksTestSuite) read() measured.Library {
 	f, err := os.Open(s.out)
 	s.Require().NoError(err)
 
@@ -1072,8 +1075,1071 @@ func (b stopping) Through(
 
 func (stopping) Name() string { return "a bench that stops" }
 
-func TestMeasureRunTestSuite(
+// TestWanted covers which blocks a campaign will attempt.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestWanted() {
+	for _, tt := range []struct {
+		name string
+		then func()
+	}{
+		{
+			// The four catalog entries that are not.
+			//
+			// `@dt`, `@global_params`, `@powercab` and `@variax` are where a preset keeps
+			// settings about the device rather than anything in the signal path, and
+			// carry no name because nobody puts one in a chain. Attempted, they land in
+			// the output as failures and make the refusal list a mix of blocks that would
+			// not load and things that were never blocks.
+			name: "skips what is not a block",
+			then: func() {
+				got := Wanted(s.cat, "", nil)
+
+				for _, block := range got {
+					s.Require().NotEmpty(block.Name, "%s has no name", block.ID)
+					s.Require().NotContains(block.ID, "@")
+				}
+
+				// Every block the device will hold. The catalog no longer carries
+				// anything that is not a block, so the only subtraction is the
+				// ones the hardware refuses, and that is counted from the same
+				// limits the queue reads rather than written down here.
+				lim := plan.LimitsFor(s.cat.Device)
+
+				refused := 0
+				for _, b := range s.cat.Blocks {
+					if lim.Refuses[b.Family] || lim.RefusesModel[b.ID] {
+						refused++
+					}
+				}
+
+				s.Require().Positive(refused,
+					"this device refuses some, or the row below proves nothing")
+				s.Require().Len(got, len(s.cat.Blocks)-refused)
+			},
+		},
+		{
+			// What the device will not hold.
+			//
+			// Kept out of the queue rather than refused once it is reached.
+			// A pan cabinet asked for is five minutes of the bare loop
+			// measured and filed under the cabinet's name, which is how 47
+			// readings came to be committed and taken out again.
+			name: "skips the blocks the device refuses",
+			then: func() {
+				lim := plan.LimitsFor(s.cat.Device)
+
+				for _, block := range Wanted(s.cat, "", nil) {
+					blk, ok := s.cat.Blocks[catalog.ModelID(block.ID)]
+					s.Require().True(ok)
+					s.Require().Falsef(lim.Refuses[blk.Family],
+						"%s is in a family the device refuses", block.ID)
+					s.Require().Falsef(lim.RefusesModel[blk.ID],
+						"%s is a model the device refuses", block.ID)
+				}
+			},
+		},
+		{
+			// --category.
+			name: "narrows to one kind",
+			then: func() {
+				got := Wanted(s.cat, "amp", nil)
+
+				s.Require().NotEmpty(got)
+
+				for _, block := range got {
+					s.Require().Equal(catalog.CategoryAmp, block.Category)
+				}
+			},
+		},
+		{
+			// Two runs agreeing on the order.
+			//
+			// A campaign that stops halfway and resumes has to pick up where it left off,
+			// which it cannot do if the list reshuffles between runs.
+			name: "is stable",
+			then: func() {
+				first := Wanted(s.cat, "", nil)
+
+				for range 5 {
+					s.Require().Equal(first, Wanted(s.cat, "", nil))
+				}
+			},
+		},
+		{
+			// Resuming.
+			name: "leaves out what is done",
+			then: func() {
+				all := Wanted(s.cat, "amp", nil)
+				done := map[string]measured.Block{all[0].ID: {ID: all[0].ID}}
+
+				got := Wanted(s.cat, "amp", done)
+
+				s.Require().Len(got, len(all)-1)
+				s.Require().NotEqual(all[0].ID, got[0].ID)
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			tt.then()
+		})
+	}
+}
+
+// TestPlanFor covers the one-block plan a reading is taken through.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestPlanFor() {
+	for _, tt := range []struct {
+		name string
+		then func()
+	}{
+		{
+			// The bug this cost.
+			//
+			// A reverb called "'63 Spring" opens a YAML quote that nothing closes, and
+			// the document fails to parse at a line nowhere near the name. One block of
+			// six hundred and sixty one was lost to it, so the plan is built as the type
+			// and written by its own writer rather than as text.
+			name: "writes a document that parses",
+			then: func() {
+				spec := PlanFor(measured.Block{
+					ID: "HD2_Reverb63Spring", Name: "'63 Spring", Category: "reverb",
+				}, true, "")
+
+				var buf bytes.Buffer
+				s.Require().NoError(plan.Write(&buf, spec))
+
+				back, err := plan.Load(&buf)
+				s.Require().NoError(err)
+				s.Require().Equal("measure-hd2-reverb63spring", back.Name)
+				s.Require().Equal(catalog.ModelID("HD2_Reverb63Spring"), back.Blocks[0].Model)
+			},
+		},
+		{
+			// Why a sweep writes a plan and not a rig.
+			//
+			// 661 models share 468 names, so "Ampeg SVT" matches both of its channels and
+			// a rig naming the gear would measure whichever the compiler picked.
+			name: "pins one model",
+			then: func() {
+				spec := PlanFor(measured.Block{
+					ID: "HD2_AmpSVBeastNrm", Name: "Ampeg SVT", Category: "amp",
+				}, true, "")
+
+				s.Require().Len(spec.Blocks, 1)
+				s.Require().Equal(catalog.ModelID("HD2_AmpSVBeastNrm"), spec.Blocks[0].Model)
+				s.Require().True(spec.Blocks[0].Enabled,
+					"switched on unless it is the baseline")
+				s.Require().NoError(plan.Validate(s.cat, spec, plan.HXStompLimits()))
+			},
+		},
+		{
+			// Task 271. An amplifier swept with nothing in front of it has no
+			// speaker rolloff, so its Treble moved the centroid 12,763Hz per turn
+			// where the same control in a chain moves it 3,250, and four of its
+			// eleven controls changed sign. So a sweep may name what follows.
+			name: "can put a block behind the one being measured",
+			then: func() {
+				spec := PlanFor(measured.Block{
+					ID: "HD2_AmpSVBeastNrm", Name: "Ampeg SVT", Category: "amp",
+				}, true, "HD2_Cab8x10SVBeast")
+
+				s.Require().Len(spec.Blocks, 2)
+				s.Require().Equal(
+					catalog.ModelID("HD2_AmpSVBeastNrm"), spec.Blocks[0].Model,
+					"the block being swept stays in front")
+				s.Require().Equal(
+					catalog.ModelID("HD2_Cab8x10SVBeast"), spec.Blocks[1].Model)
+				s.Require().True(spec.Blocks[1].Enabled,
+					"a cabinet bypassed behind an amplifier leaves it measured "+
+						"alone with extra DSP spent")
+				s.Require().NoError(
+					plan.Validate(s.cat, spec, plan.HXStompLimits()))
+			},
+		},
+		{
+			// The chain is named for the block in front, which is the one the
+			// readings are about.
+			name: "names itself after the block being measured",
+			then: func() {
+				spec := PlanFor(measured.Block{
+					ID: "HD2_AmpSVBeastNrm", Name: "Ampeg SVT", Category: "amp",
+				}, true, "HD2_Cab8x10SVBeast")
+
+				s.Require().Equal("measure-hd2-ampsvbeastnrm", spec.Name)
+			},
+		},
+		{
+			// The baseline.
+			//
+			// One bypassed block rather than none, because a chain has a minimum of one
+			// item and a plan with nothing in it is not a plan. Bypassed is the same
+			// signal path either way.
+			name: "can be bypassed",
+			then: func() {
+				spec := PlanFor(measured.Block{
+					ID: "HD2_EQSimple3Band", Name: "Simple EQ", Category: "eq",
+				}, false, "")
+
+				s.Require().False(spec.Blocks[0].Enabled)
+				s.Require().NoError(plan.Validate(s.cat, spec, plan.HXStompLimits()))
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			tt.then()
+		})
+	}
+}
+
+// TestEveryBlockCompilesIntoAPlanThatValidates is the check that would have
+// caught the lost reverb before a campaign spent ninety five minutes.
+//
+// The whole of Validate, budget included. It was narrowed to
+// ValidateStructure while 29 blocks carried an assumed DSP cost the budget
+// layer refuses outright, which got the tree green and hid the thing worth
+// knowing: those costs were in Line 6's own file and the generator was
+// throwing them away.
+func (s *MeasureBlocksTestSuite) TestEveryBlockCompilesIntoAPlanThatValidates() {
+	for _, block := range Wanted(s.cat, "", nil) {
+		spec := PlanFor(block, true, "")
+
+		s.Require().NoErrorf(
+			plan.Validate(s.cat, spec, plan.LimitsFor(s.cat.Device)),
+			"%s (%q) does not make a valid plan", block.ID, block.Name)
+
+		var buf bytes.Buffer
+		s.Require().NoErrorf(plan.Write(&buf, spec), "%s will not write", block.ID)
+
+		_, err := plan.Load(&buf)
+		s.Require().NoErrorf(err, "%s writes a plan it cannot read back", block.ID)
+	}
+}
+
+// TestResume covers picking a campaign up where it stopped.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestResume() {
+	for _, tt := range []struct {
+		name string
+		then func()
+	}{
+		{
+			// Picking a run back up.
+			name: "keeps what was measured",
+			then: func() {
+				at := s.libraryFile(`{"device":"HX Stomp","isolated":true,
+		  "baseline":{"centroid":94.8},
+		  "blocks":{
+		    "A":{"id":"A","category":"amp","centroid":300},
+		    "B":{"id":"B","category":"amp","refused":"the device said no"}}}`)
+
+				lib := measured.Library{Blocks: map[string]measured.Block{}}
+				s.Require().NoError(Resume(&lib, MeasureOptions{Out: at}))
+
+				s.Require().Len(lib.Blocks, 2)
+			},
+		},
+		{
+			// Task 257. Every carried reading is still read against the empty
+			// loop it was measured against, which is what matters and is not
+			// what used to happen.
+			//
+			// `resume` set `lib.Baseline = had.Baseline` for this, and that
+			// line was dead: `baseline` runs afterwards and re-measures,
+			// overwriting it every time. So each carried block was scored
+			// against an empty loop it had never seen. Now the earlier
+			// header is frozen onto them as a run, and the baseline travels
+			// with it.
+			name: "freezes the earlier header onto what it carries",
+			then: func() {
+				at := s.libraryFile(`{"device":"HX Stomp","isolated":true,
+		  "volume":20,"baseline":{"centroid":94.8},
+		  "blocks":{"A":{"id":"A","category":"amp","centroid":300}}}`)
+
+				// A header this run has already built, the way `run` builds
+				// one before resuming into it.
+				lib := measured.Library{
+					Volume:   38,
+					Baseline: measured.Figures{Centroid: 155.27},
+					Blocks:   map[string]measured.Block{},
+				}
+				s.Require().NoError(Resume(&lib, MeasureOptions{Out: at}))
+
+				carried := lib.Blocks["A"]
+				s.Require().NotEmpty(carried.Run,
+					"a carried reading has to say which run took it")
+
+				was, named := lib.RunOf(carried)
+				s.Require().True(named, "its run has to be in the file")
+				s.Require().InDelta(94.8, was.Baseline.Centroid, 0.01,
+					"it was relabelled with a baseline it never saw")
+				s.Require().Equal(20, was.Volume)
+
+				// And this run's own header is untouched by the carry.
+				s.Require().InDelta(155.27, lib.Baseline.Centroid, 0.01)
+				s.Require().Equal(38, lib.Volume)
+			},
+		},
+		{
+			// --retry.
+			//
+			// About one block in eighty comes back saying the device stopped taking the
+			// message, which is the chunk pacing giving up rather than anything about
+			// that block: the same one loads on the next pass.
+			name: "can try the refusals again",
+			then: func() {
+				at := s.libraryFile(`{"device":"HX Stomp","isolated":true,
+		  "blocks":{
+		    "A":{"id":"A","category":"amp","centroid":300},
+		    "B":{"id":"B","category":"amp","refused":"the device said no"}}}`)
+
+				lib := measured.Library{Blocks: map[string]measured.Block{}}
+				s.Require().NoError(Resume(&lib, MeasureOptions{Out: at, Retry: true}))
+
+				s.Require().Len(lib.Blocks, 1)
+				s.Require().Contains(lib.Blocks, "A")
+				s.Require().NotContains(lib.Blocks, "B", "the refusal is tried again")
+			},
+		},
+		{
+			// A library taken on other hardware. `resume` carries its blocks
+			// and its baseline into a header this run has just built, so
+			// without the refusal the file comes out a mixture and every
+			// carried block is relabelled with a rig it never saw.
+			name: "refuses a library taken on another rig",
+			then: func() {
+				at := s.libraryFile(`{"device":"HX Stomp","isolated":true,
+		  "instrument":"guitar","volume":38,"pinned_on":"External Headphones",
+		  "blocks":{"A":{"id":"A","category":"amp","centroid":300}}}`)
+
+				lib := measured.Library{Blocks: map[string]measured.Block{}}
+				err := Resume(&lib, MeasureOptions{Out: at})
+
+				s.Require().Error(err)
+				s.Require().ErrorContains(err, `instrument "guitar"`)
+				s.Require().Empty(lib.Blocks,
+					"nothing is carried from a library this run cannot claim")
+			},
+		},
+		{
+			// The first run.
+			name: "on nothing to resume from",
+			then: func() {
+				for _, tt := range []struct{ name, body string }{
+					{name: "no file at all"},
+					{name: "a file that is not a library", body: "{"},
+				} {
+					s.Run(tt.name, func() {
+						at := filepath.Join(s.T().TempDir(), "none.json")
+						if tt.body != "" {
+							at = s.libraryFile(tt.body)
+						}
+
+						lib := measured.Library{Blocks: map[string]measured.Block{}}
+						s.Require().NoError(
+							Resume(&lib, MeasureOptions{Out: at}))
+
+						s.Require().Empty(lib.Blocks)
+					})
+				}
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			tt.then()
+		})
+	}
+}
+
+// TestResample covers fitting a reading to the length asked for.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestResample() {
+	for _, tt := range []struct {
+		name string
+		then func()
+	}{
+		{
+			// The rate change.
+			name: "takes the asked for length",
+			then: func() {
+				samples := make([]float64, 44100*3)
+				for i := range samples {
+					samples[i] = 0.5
+				}
+
+				got := Resample(samples, 44100, 1)
+
+				s.Require().Len(got, 48000)
+				s.Require().InDelta(0.5, float64(got[100]), 0.001)
+			},
+		},
+		{
+			// Asking for more than exists.
+			//
+			// The count, not a bound. `Less(len(got), 48000*10)` admitted anything under
+			// 480,000 against a true answer of 108, so breaking the stop outright — reading
+			// only an eighth of what is there — passed it. A short read means every figure
+			// is taken against a truncated signal.
+			name: "stops at the end of what it has",
+			then: func() {
+				got := Resample(make([]float64, 100), 44100, 10)
+
+				s.Require().Len(got, 108, "100 samples at 44.1kHz is 108 at 48")
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			tt.then()
+		})
+	}
+}
+
+// TestReference covers reading the file a sweep plays.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestReference() {
+	for _, tt := range []struct {
+		name string
+		then func()
+	}{
+		{
+			// A missing signal.
+			name: "and hash report a file that is not there",
+			then: func() {
+				_, err := Reference(filepath.Join(s.T().TempDir(), "none.wav"), 4)
+				s.Require().ErrorContains(err, "reading")
+
+				_, err = Hash(filepath.Join(s.T().TempDir(), "none.wav"))
+				s.Require().ErrorContains(err, "reading")
+			},
+		},
+		{
+			// A file that is not a WAV.
+			name: "refuses what is not audio",
+			then: func() {
+				at := filepath.Join(s.T().TempDir(), "not.wav")
+				s.Require().NoError(os.WriteFile(at, []byte("not audio"), 0o600))
+
+				_, err := Reference(at, 4)
+				s.Require().Error(err)
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			tt.then()
+		})
+	}
+}
+
+// TestShortIsTheFirstLine covers a table with one column for an error.
+func (s *MeasureBlocksTestSuite) TestShortIsTheFirstLine() {
+	s.Require().Equal("the device said no",
+		Short(errors.New("the device said no\nand then some detail")))
+}
+
+// libraryFile writes a library and returns where it went.
+func (s *MeasureBlocksTestSuite) libraryFile(
+	body string,
+) string {
+	at := filepath.Join(s.T().TempDir(), "library.json")
+	s.Require().NoError(os.WriteFile(at, []byte(body), 0o600))
+
+	return at
+}
+
+// TestDriftedSaysWhenTheRigChangedUnderYou covers the only calibration there is.
+//
+// The baseline carries the whole gain structure in one measured number: which
+// devices play and record, how loud the computer's output is, which cable goes
+// where. None of that is recorded anywhere and every figure moves with it, so a
+// campaign starting from a different baseline produces readings that cannot be
+// compared with the committed ones. Eighty minutes is worth a warning first.
+func (s *MeasureBlocksTestSuite) TestDriftedSaysWhenTheRigChangedUnderYou() {
+	lib, err := measured.BuiltIn()
+	s.Require().NoError(err)
+
+	was := lib.Baseline
+
+	for _, tt := range []struct {
+		name  string
+		give  measured.Figures
+		warns bool
+	}{
+		{
+			name: "the same rig says nothing",
+			give: was,
+		},
+		{
+			// Two takes of the same rig differ by hundredths, so the window has
+			// to tolerate that or it cries wolf on every campaign.
+			name: "the wander between takes says nothing",
+			give: measured.Figures{
+				Level: was.Level + 0.05, Centroid: was.Centroid + 0.3,
+			},
+		},
+		{
+			name:  "a nudged volume knob is caught by the level",
+			give:  measured.Figures{Level: was.Level - 12, Centroid: was.Centroid},
+			warns: true,
+		},
+		{
+			// What the rig that opened the loop actually did: the old one added
+			// mids and treble to everything, so the empty loop sat higher.
+			name:  "a rewired rig is caught by the centroid",
+			give:  measured.Figures{Level: was.Level, Centroid: was.Centroid - 50},
+			warns: true,
+		},
+	} {
+		s.Run(tt.name, func() {
+			var buf bytes.Buffer
+
+			Drifted(&buf, tt.give)
+
+			if !tt.warns {
+				s.Require().Empty(buf.String())
+
+				return
+			}
+
+			said := buf.String()
+			s.Require().Contains(said, "[warn]")
+			s.Require().Contains(said, "different measuring rig")
+			s.Require().Contains(said, "volume",
+				"it names what to check, or the warning is just alarm")
+		})
+	}
+}
+
+// TestCompile covers compile, which writes one block's rig and turns it into
+// a preset.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestCompile() {
+	for _, tt := range []struct {
+		name string
+		then func()
+	}{
+		{
+			// The scratch directory being unusable.
+			name: "compiling says which file it could not write",
+			then: func() {
+				_, err := compile(context.Background(), s.pedal,
+					measured.Block{ID: "HD2_AmpUSDripmanNorm"},
+					filepath.Join(s.T().TempDir(), "no", "such", "place"), true, 0)
+
+				s.Require().Error(err)
+				s.Require().Contains(err.Error(), "HD2_AmpUSDripmanNorm.yaml")
+			},
+		},
+		{
+			// The compiler saying no.
+			//
+			// Unwrapped, because the compiler's own sentence already names
+			// the rig and the reason, and wrapping it again would say the
+			// same thing twice.
+			name: "compiling passes the pedals refusal back",
+			then: func() {
+				refused := errors.New("over the DSP budget")
+
+				s.pedal.EXPECT().
+					Compile(gomock.Any(), gomock.Any()).
+					Return(sdk.Built{}, refused)
+
+				_, err := compile(context.Background(), s.pedal,
+					measured.Block{
+						ID: "HD2_AmpUSDripmanNorm", Name: "US Dripman", Category: "amp",
+					}, s.T().TempDir(), true, 0)
+
+				s.Require().ErrorIs(err, refused)
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			// A row gets the same fresh state a method used to get.
+			s.SetupTest()
+
+			tt.then()
+		})
+	}
+}
+
+// TestHash covers hash, which identifies the reference signal.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestHash() {
+	for _, tt := range []struct {
+		name string
+		then func()
+	}{
+		{
+			// A reference that is not there.
+			//
+			// Worth its own sentence because the reference is what every
+			// number in the file is measured against: without it there is
+			// nothing to compare later readings to, and the run should stop
+			// rather than record readings against nothing.
+			name: "hashing says which signal it could not read",
+			then: func() {
+				at := filepath.Join(s.T().TempDir(), "absent.wav")
+
+				_, err := hash(at)
+
+				s.Require().Error(err)
+				s.Require().Contains(err.Error(), at)
+			},
+		},
+		{
+			// The identification itself.
+			name: "hashing is the same for the same bytes",
+			then: func() {
+				dir := s.T().TempDir()
+				one := filepath.Join(dir, "one.wav")
+				two := filepath.Join(dir, "two.wav")
+
+				s.Require().NoError(os.WriteFile(one, []byte("a signal"), 0o600))
+				s.Require().NoError(os.WriteFile(two, []byte("a signal"), 0o600))
+
+				first, err := hash(one)
+				s.Require().NoError(err)
+
+				second, err := hash(two)
+				s.Require().NoError(err)
+
+				s.Require().Equal(first, second)
+				s.Require().Len(first, 64)
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			// A row gets the same fresh state a method used to get.
+			s.SetupTest()
+
+			tt.then()
+		})
+	}
+}
+
+// TestKeep covers keep, which writes the library out.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestKeep() {
+	for _, tt := range []struct {
+		name string
+		then func()
+	}{
+		{
+			// The readings having nowhere to land.
+			name: "keeping says where it could not write",
+			then: func() {
+				at := filepath.Join(s.T().TempDir(), "no", "such", "place.json")
+
+				err := keep(at, measured.Library{Device: "HX Stomp"})
+
+				s.Require().Error(err)
+				s.Require().Contains(err.Error(), at)
+			},
+		},
+		{
+			// A bad path, with an empty library.
+			name: "keeping reports somewhere it cannot write",
+			then: func() {
+				err := Keep(filepath.Join(s.T().TempDir(), "no", "such", "dir.json"),
+					measured.Library{})
+
+				s.Require().Error(err)
+			},
+		},
+		{
+			// The round trip.
+			//
+			// Through the package's own reader, because a file only this can
+			// read is a file the binary cannot embed.
+			name: "keeping writes something that reads back",
+			then: func() {
+				at := filepath.Join(s.T().TempDir(), "measured.json")
+
+				s.Require().NoError(keep(at, measured.Library{
+					Device:   "HX Stomp",
+					Isolated: true,
+					Blocks: map[string]measured.Block{
+						"HD2_AmpUSDripmanNorm": {ID: "HD2_AmpUSDripmanNorm", Name: "US Dripman"},
+					},
+				}))
+
+				f, err := os.Open(at) //nolint:gosec // a path this test made
+				s.Require().NoError(err)
+
+				defer func() { _ = f.Close() }()
+
+				lib, err := measured.Load(f)
+				s.Require().NoError(err)
+
+				s.Require().Equal("HX Stomp", lib.Device)
+				s.Require().Len(lib.Blocks, 1)
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			// A row gets the same fresh state a method used to get.
+			s.SetupTest()
+
+			tt.then()
+		})
+	}
+}
+
+// on is a library describing one rig.
+func on(
+	instrument, pinned, sum string,
+	open bool,
+) measured.Library {
+	return measured.Library{
+		Instrument: instrument,
+		PinnedOn:   pinned,
+		Open:       open,
+		Reference:  measured.Reference{SHA256: sum},
+	}
+}
+
+// TestSameRig covers which earlier libraries this run may add to.
+//
+// A resumed library taken on other hardware is refused. `resume` carries the
+// earlier run's blocks and baseline into a header this run has just built, and
+// the rig fields are per-library rather than per-block. So without this a
+// resumed file comes out a mixture: one run's baseline beside another run's
+// rig, and every carried block relabelled with hardware it was never measured
+// through.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestSameRig() {
+	this := on("bass", "External Headphones", "abc", true)
+
+	for _, tt := range []struct {
+		name string
+		had  measured.Library
+		says string
+	}{
+		{
+			name: "the same rig",
+			had:  on("bass", "External Headphones", "abc", true),
+		},
+		{
+			// A bass figure and a guitar figure are not the same figure, and
+			// the header would claim they were.
+			name: "another instrument",
+			had:  on("guitar", "External Headphones", "abc", true),
+			says: `instrument "guitar"`,
+		},
+		{
+			// The level belongs to a device. A Mac with its default on
+			// Bluetooth headphones pinned those to 38 while the jack feeding
+			// the pedal sat wherever it was left.
+			name: "another output device",
+			had:  on("bass", "MacBook Pro Speakers", "abc", true),
+			says: "MacBook Pro Speakers",
+		},
+		{
+			name: "another reference signal",
+			had:  on("bass", "External Headphones", "zzz", true),
+			says: "the reference signal",
+		},
+		{
+			// The rig that matters most. An Ampeg SVT reads 12.7% of its
+			// energy in the mids with the loop closed and 4.0% with it open.
+			name: "the loop closed rather than open",
+			had:  on("bass", "External Headphones", "abc", false),
+			says: "measuring loop closed",
+		},
+		{
+			// 614 readings were taken before these fields existed. Refusing to
+			// add to them would refuse the only library there is.
+			name: "a library with nothing to say about its rig",
+			had:  measured.Library{},
+		},
+	} {
+		s.Run(tt.name, func() {
+			lib := this
+			err := sameRig(&lib, tt.had)
+
+			if tt.says == "" {
+				s.Require().NoError(err)
+
+				return
+			}
+
+			s.Require().ErrorIs(err, errAnotherRig)
+			s.Require().ErrorContains(err, tt.says)
+		})
+	}
+}
+
+// TestTakenStampsEachReadingWithItsRun covers task 257: filing a reading under
+// the session that took it.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestTakenStampsEachReadingWithItsRun() {
+	lib := func() measured.Library {
+		return measured.Library{
+			Volume:   38,
+			Baseline: measured.Figures{Centroid: 155.27},
+			Blocks:   map[string]measured.Block{},
+		}
+	}
+
+	tests := []struct {
+		name string
+		then func()
+	}{
+		{
+			// The whole point. A reading says which run took it, and the run
+			// is in the file beside it.
+			name: "a reading is stamped and its run recorded",
+			then: func() {
+				got := lib()
+
+				taken(&got, measured.Block{ID: "HD2_DistOne"})
+
+				block := got.Blocks["HD2_DistOne"]
+				s.Require().Equal(got.Header().Key(), block.Run)
+
+				run, named := got.RunOf(block)
+				s.Require().True(named, "the run came from the file")
+				s.Require().Equal(38, run.Volume)
+			},
+		},
+		{
+			// Every write site calls this and none of them tracks whether the
+			// run is registered yet.
+			name: "two readings from one run share its entry",
+			then: func() {
+				got := lib()
+
+				taken(&got, measured.Block{ID: "HD2_DistOne"})
+				taken(&got, measured.Block{ID: "HD2_DistTwo"})
+
+				s.Require().Len(got.Runs, 1)
+				s.Require().Equal(
+					got.Blocks["HD2_DistOne"].Run,
+					got.Blocks["HD2_DistTwo"].Run)
+			},
+		},
+		{
+			// A header that moves mid-run is a different run, which is what
+			// the digest is for: this is how a resumed file comes to hold two.
+			name: "a reading taken at another volume is another run",
+			then: func() {
+				got := lib()
+
+				taken(&got, measured.Block{ID: "HD2_DistOne"})
+
+				got.Volume = 50
+				taken(&got, measured.Block{ID: "HD2_DistTwo"})
+
+				s.Require().Len(got.Runs, 2)
+				s.Require().NotEqual(
+					got.Blocks["HD2_DistOne"].Run,
+					got.Blocks["HD2_DistTwo"].Run)
+
+				at, _ := got.RunOf(got.Blocks["HD2_DistOne"])
+				s.Require().Equal(38, at.Volume,
+					"the earlier reading was relabelled")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			tt.then()
+		})
+	}
+}
+
+// TestRunsSaysWhenAFileHoldsMoreThanOne covers reporting a mixed library.
+//
+// Said because the way a library comes to hold more than one run is `--resume`,
+// which looks like carrying on rather than like mixing two runs.
+func (s *MeasureBlocksTestSuite) TestRunsSaysWhenAFileHoldsMoreThanOne() {
+	earlier := measured.Run{Volume: 20}
+	later := measured.Run{Volume: 38, Open: true}
+
+	tests := []struct {
+		name string
+		lib  measured.Library
+		// said is whether the remark is printed.
+		said bool
+	}{
+		{
+			// The ordinary case, which needs no remark.
+			name: "one run says nothing",
+			lib: measured.Library{
+				Runs: map[string]measured.Run{later.Key(): later},
+				Blocks: map[string]measured.Block{
+					"a": {Run: later.Key()}, "b": {Run: later.Key()},
+				},
+			},
+		},
+		{
+			// A library written before runs were recorded, which is not the
+			// same as a library from one session: it is a file that cannot
+			// say.
+			name: "readings naming no run say nothing either",
+			lib: measured.Library{
+				Blocks: map[string]measured.Block{"a": {}, "b": {}},
+			},
+		},
+		{
+			name: "two runs are said, with how many blocks each",
+			lib: measured.Library{
+				Runs: map[string]measured.Run{
+					earlier.Key(): earlier, later.Key(): later,
+				},
+				Blocks: map[string]measured.Block{
+					"a": {Run: earlier.Key()},
+					"b": {Run: later.Key()},
+					"c": {Run: later.Key()},
+				},
+			},
+			said: true,
+		},
+		{
+			// What resuming the committed library produces: 614 readings that
+			// named no run, frozen under the header they were taken with, and
+			// this run's beside them.
+			name: "carried readings and this run's are two runs",
+			lib: measured.Library{
+				Runs:   map[string]measured.Run{later.Key(): later},
+				Blocks: map[string]measured.Block{"a": {}, "b": {Run: later.Key()}},
+			},
+			said: true,
+		},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			out := runs(tt.lib)
+
+			if !tt.said {
+				s.Require().Empty(out)
+
+				return
+			}
+
+			s.Require().Contains(out, "may be ranked against every other")
+			s.Require().Contains(out, "blocks")
+		})
+	}
+}
+
+// levels is a bench answering a stated level per reading, in order, and the
+// last one for every reading after those.
+//
+// The amplitude is what sets the level, so the figures come back from the same
+// arithmetic every other double here goes through rather than from a struct
+// this filled in.
+type levels struct {
+	at    []float64
+	calls *int
+}
+
+func (b levels) Through(
+	_ context.Context,
+	signal []float32,
+) ([]float32, error) {
+	i := *b.calls
+	*b.calls++
+
+	if i >= len(b.at) {
+		i = len(b.at) - 1
+	}
+
+	// A sine at the amplitude that lands near the stated level, which is all
+	// `stream` reads.
+	out := make([]float32, len(signal))
+	amp := math.Pow(10, b.at[i]/20) * math.Sqrt2
+
+	for n := range out {
+		out[n] = float32(amp * math.Sin(2*math.Pi*110*float64(n)/sdk.Rate))
+	}
+
+	return out, nil
+}
+
+func (levels) Name() string { return "a bench with a settling stream" }
+
+// TestStream covers how many readings it spends.
+//
+// The readings a stream hands back while it is settling are not of the chain,
+// and there were two of them on the rig this was written against: a baseline
+// taken as the middle of three put itself on one of the two, and the same loop
+// read 129.5, 170.8 and 154.1 Hz across three runs minutes apart.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *MeasureBlocksTestSuite) TestStream() {
+	for _, tt := range []struct {
+		name string
+		// at is the level each reading comes back at, the last repeating.
+		at []float64
+		// spent is how many readings stream consumes before it is satisfied.
+		spent int
+	}{
+		{
+			// The rig this was written against: two readings of the stream
+			// and then the loop, to the last digit. Three reads to see two in
+			// a row agree.
+			name:  "two readings of the stream and then the loop",
+			at:    []float64{-58.60, -59.97, -51.04},
+			spent: 4,
+		},
+		{
+			// `steady`'s own evidence, where one is unsettled. Two reads to
+			// see the pair agree.
+			name:  "one reading of the stream",
+			at:    []float64{-30, -51.04},
+			spent: 3,
+		},
+		{
+			// Settled from the first, which is a stream that was already
+			// running. Two reads, because agreeing takes a pair.
+			name:  "settled before it was asked",
+			at:    []float64{-51.04},
+			spent: 2,
+		},
+		{
+			// Never settles, so it gives up rather than spinning. Bounded
+			// because a loop that cannot settle has something else wrong.
+			name:  "a stream that never settles",
+			at:    []float64{-10, -20, -30, -40, -50, -60, -70, -80, -90},
+			spent: streamSettles,
+		},
+	} {
+		s.Run(tt.name, func() {
+			calls := 0
+
+			s.Require().NoError(stream(context.Background(),
+				levels{at: tt.at, calls: &calls}, make([]float32, 4096)))
+			s.Require().Equal(tt.spent, calls)
+		})
+	}
+}
+
+// TestStreamReportsABenchThatWillNotRead covers the reading failing.
+//
+// Said rather than swallowed: a baseline measured on a bench that cannot
+// answer is the one reading every other is calibrated against.
+func (s *MeasureBlocksTestSuite) TestStreamReportsABenchThatWillNotRead() {
+	boom := errors.New("no bench")
+
+	err := stream(context.Background(),
+		bench{err: boom}, make([]float32, 4096))
+
+	s.Require().ErrorIs(err, boom)
+}
+
+func TestMeasureBlocksTestSuite(
 	t *testing.T,
 ) {
-	suite.Run(t, new(MeasureRunTestSuite))
+	suite.Run(t, new(MeasureBlocksTestSuite))
 }

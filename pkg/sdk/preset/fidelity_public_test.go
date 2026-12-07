@@ -31,8 +31,9 @@ import (
 	"github.com/retr0h/toneharness/pkg/sdk/preset"
 )
 
-// A preset this package rewrote must differ from the original only where
-// somebody asked it to. Everything here is a way that silently failed to be
+// FidelityPublicTestSuite covers the round trip through Read and Write, a
+// concern no single file owns. A preset this package rewrote must differ from
+// the original only where somebody asked it to. Everything here is a way that silently failed to be
 // true.
 type FidelityPublicTestSuite struct {
 	suite.Suite

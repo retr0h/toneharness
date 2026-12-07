@@ -30,23 +30,27 @@ import (
 	"github.com/retr0h/toneharness/pkg/sdk/catalog"
 	"github.com/retr0h/toneharness/pkg/sdk/measured"
 	"github.com/retr0h/toneharness/pkg/sdk/plan"
+	"github.com/retr0h/toneharness/pkg/sdk/rig"
 )
 
-// AimedTestSuite covers setting controls from a sweep toward a target.
+// ResolveTestSuite covers the steps of resolve.go that the exported surface
+// cannot reach one at a time.
+type ResolveTestSuite struct {
+	suite.Suite
+}
+
+// The aimed tests cover setting controls from a sweep toward a target.
 //
 // What task 268 was about. All 32 artist rigs named the amplifier a source
 // puts somebody on and then carried the catalog's defaults on every control:
 // `dee-dee-ramone` sat at Bass 0.41, Bias 0.74, ChVol 0.8 and Drive 0.6, which
 // is the factory setting to the digit, while his three records sat on the
 // document unread.
-type AimedTestSuite struct {
-	suite.Suite
-}
 
 // aimedAmp is a bass amplifier with a float, an integer and a boolean control,
 // which is the spread the swept drives hold: 163 floats, 20 integers and 16
 // booleans.
-func (s *AimedTestSuite) aimedAmp() catalog.Block {
+func (s *ResolveTestSuite) aimedAmp() catalog.Block {
 	return catalog.Block{
 		ID: "HD2_AmpTestBass", Category: catalog.CategoryAmp,
 		Subcategory: "Bass",
@@ -67,7 +71,7 @@ func (s *AimedTestSuite) aimedAmp() catalog.Block {
 // Every curve runs the mid band from 10 to 40 against a noise floor of 0.1, so
 // each one moves something and the nearest position is unambiguous. `Settled`
 // is where every point sits, so the level window lets all of them through.
-func (s *AimedTestSuite) aimedCurves() measured.Curves {
+func (s *ResolveTestSuite) aimedCurves() measured.Curves {
 	at := func(kind string, low, high float64) measured.Curve {
 		return measured.Curve{
 			Kind:    kind,
@@ -93,7 +97,7 @@ func (s *AimedTestSuite) aimedCurves() measured.Curves {
 
 // playedOn is the same sweep taken on another instrument, or on one it cannot
 // name. Task 290.
-func (s *AimedTestSuite) playedOn(
+func (s *ResolveTestSuite) playedOn(
 	instrument string,
 ) measured.Curves {
 	out := s.aimedCurves()
@@ -105,7 +109,7 @@ func (s *AimedTestSuite) playedOn(
 // referencedBy is the same sweep with no instrument field and a reference
 // recording whose filename says which one, which is the shape of the 8
 // readings committed before the field existed.
-func (s *AimedTestSuite) referencedBy(
+func (s *ResolveTestSuite) referencedBy(
 	reference string,
 ) measured.Curves {
 	out := s.aimedCurves()
@@ -116,7 +120,7 @@ func (s *AimedTestSuite) referencedBy(
 }
 
 // TestAimed covers which blocks are aimed and which are left alone.
-func (s *AimedTestSuite) TestAimed() {
+func (s *ResolveTestSuite) TestAimed() {
 	// 15 points of mid, which is exactly how far every curve reaches above
 	// the middle of its own positions, so a control that is aimed lands on
 	// its upper position and one that is not keeps the plan's value.
@@ -352,7 +356,7 @@ func (s *AimedTestSuite) TestAimed() {
 // for everybody.
 //
 // One method and one table, so a case is a row rather than a file.
-func (s *AimedTestSuite) TestChoseMic() {
+func (s *ResolveTestSuite) TestChoseMic() {
 	// Twelve microphones, which is what the device gives a mic'd cabinet.
 	// Three of them read apart on the mid band and the rest sit at the median,
 	// so the lean decides between the three and nothing else.
@@ -477,7 +481,7 @@ func (s *AimedTestSuite) TestChoseMic() {
 }
 
 // mic is a microphone number a table row may compare against nil.
-func (s *AimedTestSuite) mic(
+func (s *ResolveTestSuite) mic(
 	at int,
 ) *int {
 	return &at
@@ -488,7 +492,7 @@ func (s *AimedTestSuite) mic(
 // Separately from aimed, because the kinds are what a document refuses: the
 // Kinky Boost's `Bright` is a boolean and a preset carrying 1.0 on it will not
 // load, which is how 4 of the 11 genre rigs stopped compiling.
-func (s *AimedTestSuite) TestSet() {
+func (s *ResolveTestSuite) TestSet() {
 	blk := s.aimedAmp()
 
 	tests := []struct {
@@ -556,7 +560,7 @@ func (s *AimedTestSuite) TestSet() {
 }
 
 // sweptAs answers with the same curves for every model asked about.
-func (s *AimedTestSuite) sweptAs(
+func (s *ResolveTestSuite) sweptAs(
 	curves measured.Curves,
 ) func(_, _ catalog.ModelID) (measured.Curves, bool) {
 	return func(_, _ catalog.ModelID) (measured.Curves, bool) {
@@ -565,15 +569,350 @@ func (s *AimedTestSuite) sweptAs(
 }
 
 // value is a control reading as something a table may compare against nil.
-func (s *AimedTestSuite) value(
+func (s *ResolveTestSuite) value(
 	at catalog.ParamValue,
 ) *catalog.ParamValue {
 	return &at
 }
 
-func TestAimedTestSuite(
+// The micing tests cover the two values a cabinet keeps in fields of its own.
+//
+// The contract puts `mic` and `distance` beside `controls` rather than in it,
+// on the reasoning that the device stores them as attributes and the catalog
+// carries no range. That is true of the legacy cabinets and false of the mic'd
+// impulse responses every rig here builds with, so a stated microphone went
+// into an attribute nothing reads while the corpus decided the parameter: a
+// document asking for microphone 4 built one on microphone 11.
+//
+// Both shapes are fixtures here, because the fix has to leave the legacy
+// cabinet alone.
+
+// cabs is a mic'd impulse response carrying both as parameters, and the legacy
+// cabinet of the same speaker carrying only one.
+func (s *ResolveTestSuite) cabs() []catalog.Block {
+	return []catalog.Block{
+		{
+			ID: "MicIr", Category: catalog.CategoryCab,
+			Params: map[string]catalog.Param{
+				micControl: {
+					Key: micControl, Type: catalog.ParamInt,
+					Min: 0, Max: 11, Default: catalog.Int(3),
+				},
+				distanceControl: {
+					Key: distanceControl, Type: catalog.ParamFloat,
+					Min: 1, Max: 12, Default: catalog.Float(5),
+				},
+			},
+		},
+		{
+			// No microphone of its own, which is the legacy shape.
+			ID: "Legacy", Category: catalog.CategoryCab,
+			Params: map[string]catalog.Param{
+				distanceControl: {
+					Key: distanceControl, Type: catalog.ParamFloat,
+					Min: 1, Max: 12, Default: catalog.Float(1),
+				},
+			},
+		},
+	}
+}
+
+// asked is one chain entry stating a microphone, a distance, or neither.
+func (s *ResolveTestSuite) asked(
+	mic *int,
+	distance *float64,
+) []*wanted {
+	return []*wanted{
+		{entry: &rig.ChainEntry{Mic: mic, Distance: distance}},
+		{entry: &rig.ChainEntry{Mic: mic, Distance: distance}},
+	}
+}
+
+// micedBuilt is two blocks at whatever the catalog says, which is what the corpus
+// and the defaults would have left.
+func (s *ResolveTestSuite) micedBuilt() []plan.Block {
+	return []plan.Block{
+		{Model: "MicIr", Params: plan.Params{
+			micControl:      catalog.Int(11),
+			distanceControl: catalog.Float(1),
+		}},
+		{Model: "Legacy", Params: plan.Params{
+			distanceControl: catalog.Float(1),
+		}},
+	}
+}
+
+// TestStatedMicing covers what a document's own microphone and distance do.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *ResolveTestSuite) TestStatedMicing() {
+	at := func(i int) *int { return &i }
+	to := func(f float64) *float64 { return &f }
+
+	for _, tt := range []struct {
+		name string
+		mic  *int
+		dist *float64
+		// micIr and legacy are what each block should hold afterwards, by
+		// control name.
+		micIr  map[string]catalog.ParamValue
+		legacy map[string]catalog.ParamValue
+		says   string
+	}{
+		{
+			// The bug. Stated 4, built 11, and every `settings:` field beside
+			// it survived, so nothing looked wrong.
+			name: "a stated microphone beats what the corpus left",
+			mic:  at(4),
+			micIr: map[string]catalog.ParamValue{
+				micControl: catalog.Int(4),
+			},
+		},
+		{
+			name: "and a stated distance",
+			dist: to(2.5),
+			micIr: map[string]catalog.ParamValue{
+				distanceControl: catalog.Float(2.5),
+			},
+			legacy: map[string]catalog.ParamValue{
+				distanceControl: catalog.Float(2.5),
+			},
+		},
+		{
+			name: "both at once",
+			mic:  at(0),
+			dist: to(12),
+			micIr: map[string]catalog.ParamValue{
+				micControl:      catalog.Int(0),
+				distanceControl: catalog.Float(12),
+			},
+		},
+		{
+			// A cabinet with no microphone of its own is not an error. The
+			// attribute still carries it for whatever reads that, which is
+			// what happened before this existed.
+			name: "a cabinet with no microphone keeps its distance and says nothing",
+			mic:  at(4),
+			dist: to(3),
+			legacy: map[string]catalog.ParamValue{
+				distanceControl: catalog.Float(3),
+			},
+		},
+		{
+			// A float past the end of its control is refused here and named,
+			// because a device handed one refuses the whole preset and
+			// finding that out from the pedal is worse than from a message.
+			name: "a distance the control cannot take is refused",
+			dist: to(99),
+			says: distanceControl,
+		},
+		{
+			// An integer is not, and that is `within`'s doing rather than
+			// this file's: it reads a value as a float and an int answers no,
+			// so it returns without comparing. The build still refuses the
+			// preset — `plan.Validate` says `parameter "Mic": 20 out of range
+			// [0, 11]` — so nothing reaches a device, and the message names
+			// the control either way. Recorded rather than changed, because
+			// `statedControls` leans on the same gap and widening `within`
+			// belongs with that rather than here.
+			name: "an integer past its range is left to the budget check",
+			mic:  at(20),
+			micIr: map[string]catalog.ParamValue{
+				micControl: catalog.Int(20),
+			},
+		},
+		{
+			// Which is every rig the marketplace ships: none of them states
+			// either, so nothing here moves for them.
+			name: "a document stating neither changes nothing",
+			micIr: map[string]catalog.ParamValue{
+				micControl:      catalog.Int(11),
+				distanceControl: catalog.Float(1),
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			built := s.micedBuilt()
+
+			err := statedMicing(built, s.cabs(), s.asked(tt.mic, tt.dist))
+
+			if tt.says != "" {
+				s.Require().ErrorContains(err, tt.says)
+
+				return
+			}
+
+			s.Require().NoError(err)
+
+			for name, want := range tt.micIr {
+				s.Require().Equal(want, built[0].Params[name], "MicIr's %s", name)
+			}
+
+			for name, want := range tt.legacy {
+				s.Require().Equal(want, built[1].Params[name], "Legacy's %s", name)
+			}
+		})
+	}
+}
+
+// TestStatedMicingSkipsWhatItCannotRead covers the rows that are not a chain
+// entry at all.
+func (s *ResolveTestSuite) TestStatedMicingSkipsWhatItCannotRead() {
+	built := s.micedBuilt()
+	at := 4
+
+	// A nil row, a row with no entry, and more rows than there are blocks:
+	// none is a state a resolve reaches, and each is a panic if it ever does.
+	s.Require().NoError(statedMicing(built, s.cabs(), []*wanted{
+		nil,
+		{},
+		{entry: &rig.ChainEntry{Mic: &at}},
+	}))
+
+	s.Require().Equal(catalog.Int(11), built[0].Params[micControl],
+		"a nil row writes nothing")
+}
+
+// The outlived tests cover marking the words something wrote over.
+//
+// The report exists so somebody hand-editing a document can see what their edit
+// did, and it printed the step before the edit. A rig stating `Drive` outright
+// beats a word, by design and in that order, and a build said "grit-on-attack —
+// Drive 0.60 to 0.72" while writing 0.88 into the file.
+
+// outlivedBuilt is a two-block chain whose controls can be set per case.
+func (s *ResolveTestSuite) outlivedBuilt(
+	drive float64,
+	treble float64,
+) plan.Plan {
+	return plan.Plan{Blocks: []plan.Block{
+		{Model: "AmpOne", Params: plan.Params{"Drive": catalog.Float(drive)}},
+		{Model: "AmpTwo", Params: plan.Params{"Drive": catalog.Float(treble)}},
+	}}
+}
+
+// TestOutlived covers which words are marked and which are left alone.
+func (s *ResolveTestSuite) TestOutlived() {
+	for _, tt := range []struct {
+		name  string
+		in    []Moved
+		built plan.Plan
+
+		overridden bool
+		held       float64
+	}{
+		{
+			// The case this was written for: the word moved it and the
+			// document moved it back.
+			name:       "a word something wrote over",
+			in:         []Moved{{Term: "grit-on-attack", At: 0, Param: "Drive", From: 0.6, To: 0.72}},
+			built:      s.outlivedBuilt(0.88, 0.5),
+			overridden: true,
+			held:       0.88,
+		},
+		{
+			// Still where the word left it, so there is nothing to say and
+			// the ordinary line stands.
+			name:  "a word nothing wrote over",
+			in:    []Moved{{Term: "grit-on-attack", At: 0, Param: "Drive", From: 0.6, To: 0.72}},
+			built: s.outlivedBuilt(0.72, 0.5),
+		},
+		{
+			// By block, not by name. Two blocks carrying a control of the
+			// same name is ordinary, and reading the wrong one would mark a
+			// word overridden because a different block moved.
+			name:  "a control of the same name on another block",
+			in:    []Moved{{Term: "grit-on-attack", At: 1, Param: "Drive", From: 0.5, To: 0.5}},
+			built: s.outlivedBuilt(0.88, 0.5),
+		},
+		{
+			// A word that moved nothing has nothing to be written over.
+			name:  "a word that moved nothing",
+			in:    []Moved{{Term: "short-decay"}},
+			built: s.outlivedBuilt(0.88, 0.5),
+		},
+		{
+			// A block index past the chain, which the fit can produce by
+			// dropping what a device has no room for. Passed over rather
+			// than read, because reading it would panic.
+			name:  "a block the chain no longer has",
+			in:    []Moved{{Term: "grit-on-attack", At: 9, Param: "Drive", To: 0.72}},
+			built: s.outlivedBuilt(0.88, 0.5),
+		},
+		{
+			// A control that is no longer a number, which a switch is. Not a
+			// value to compare, so nothing is claimed about it.
+			name: "a control holding something that is not a number",
+			in:   []Moved{{Term: "grit-on-attack", At: 0, Param: "Bright", To: 0.72}},
+			built: plan.Plan{Blocks: []plan.Block{{
+				Model:  "AmpOne",
+				Params: plan.Params{"Bright": catalog.Bool(true)},
+			}}},
+		},
+	} {
+		s.Run(tt.name, func() {
+			got := append([]Moved(nil), tt.in...)
+
+			outlived(got, tt.built)
+
+			s.Require().Equal(tt.overridden, got[0].Overridden)
+			s.Require().Equal(tt.overridden, got[0].Beaten())
+
+			if !tt.overridden {
+				s.Require().Zero(got[0].Held)
+
+				return
+			}
+
+			s.Require().InDelta(tt.held, got[0].Held, 1e-9)
+		})
+	}
+}
+
+// TestAfterTheAmp covers the implied cabinet, which is the one an amplifier
+// names when a rig names none.
+func (s *ResolveTestSuite) TestAfterTheAmp() {
+	for _, tt := range []struct {
+		name  string
+		chain []catalog.Category
+		// wants is how many entries the parallel slice holds. Shorter than
+		// the chain is what a caller that has added blocks of its own leaves,
+		// and the gap is then appended rather than indexed.
+		wants int
+		want  []catalog.Category
+	}{
+		{
+			name:  "ahead of everything the rig wrote after its amplifier",
+			chain: []catalog.Category{catalog.CategoryAmp, catalog.CategoryEQ},
+			wants: 2,
+			want: []catalog.Category{
+				catalog.CategoryAmp, catalog.CategoryCab, catalog.CategoryEQ,
+			},
+		},
+		{
+			name:  "a settings slice shorter than the chain",
+			chain: []catalog.Category{catalog.CategoryDrive, catalog.CategoryAmp},
+			wants: 0,
+			want: []catalog.Category{
+				catalog.CategoryDrive, catalog.CategoryAmp, catalog.CategoryCab,
+			},
+		},
+	} {
+		s.Run(tt.name, func() {
+			got, kept := afterTheAmp(
+				chainOf(tt.chain...),
+				make([]*wanted, tt.wants),
+				catalog.Block{Category: catalog.CategoryCab})
+
+			s.Require().Equal(tt.want, kinds(got))
+			s.Require().Len(kept, tt.wants+1)
+		})
+	}
+}
+
+func TestResolveTestSuite(
 	t *testing.T,
 ) {
 	t.Parallel()
-	suite.Run(t, new(AimedTestSuite))
+	suite.Run(t, new(ResolveTestSuite))
 }

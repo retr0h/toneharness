@@ -131,6 +131,37 @@ func (s *DecodeTestSuite) TestAsStringDropsTheTerminator() {
 	}
 }
 
+// TestAsFloat reads a number of any width. A tempo arrives as a float in one
+// preset and as an integer in another.
+func (s *DecodeTestSuite) TestAsFloat() {
+	tests := []struct {
+		name string
+		in   any
+		want float64
+		ok   bool
+	}{
+		{name: "a double-width float", in: 1.5, want: 1.5, ok: true},
+		{name: "a single-width float", in: float32(2.5), want: 2.5, ok: true},
+		{name: "a one-byte integer", in: int8(3), want: 3, ok: true},
+		{name: "an eight-byte integer", in: int64(4), want: 4, ok: true},
+		{name: "an unsigned byte", in: uint8(5), want: 5, ok: true},
+		{name: "eight unsigned bytes", in: uint64(6), want: 6, ok: true},
+		{name: "something that is not a number", in: "text"},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			got, ok := asFloat(tt.in)
+
+			s.Require().Equal(tt.ok, ok)
+
+			if tt.ok {
+				s.Require().InDelta(tt.want, got, 0.001)
+			}
+		})
+	}
+}
+
 func TestDecodeTestSuite(
 	t *testing.T,
 ) {

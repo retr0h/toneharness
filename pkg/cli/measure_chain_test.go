@@ -418,6 +418,55 @@ func (s *ChainTestSuite) TestTheReferenceIsMeasuredRatherThanAssumed() {
 	s.Require().Greater(got[audio.KeyLow], 0.5)
 }
 
+// TestReturned covers telling a dead loop from a chain.
+//
+// One method and one table, so a case is a row rather than a file.
+func (s *ChainTestSuite) TestReturned() {
+	for _, tt := range []struct {
+		name string
+		sent float64
+		got  float64
+		dead bool
+	}{
+		{
+			// The working loop, measured: a bass reference in, a chain back.
+			name: "a loop that carries",
+			sent: -13, got: -28.9,
+		},
+		{
+			// The dead one, measured on the same rig an hour later.
+			name: "a loop that returns nothing",
+			sent: -16.1, got: -81.9, dead: true,
+		},
+		{
+			// A chain may be louder than what it was handed, which an amplifier
+			// certainly is, and that is not a fault.
+			name: "a chain louder than the signal",
+			sent: -30, got: -10,
+		},
+		{
+			// Exactly at the line is not past it.
+			name: "the width of the threshold itself",
+			sent: 0, got: -silent,
+		},
+	} {
+		s.Run(tt.name, func() {
+			say, dead := Returned(tt.sent, tt.got)
+
+			s.Require().Equal(tt.dead, dead)
+
+			if !tt.dead {
+				s.Require().Empty(say)
+
+				return
+			}
+
+			s.Require().Contains(say, "Nothing is returning")
+			s.Require().Contains(say, "of loss and not a chain")
+		})
+	}
+}
+
 func TestChainTestSuite(
 	t *testing.T,
 ) {

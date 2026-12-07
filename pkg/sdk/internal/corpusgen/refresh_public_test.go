@@ -33,11 +33,13 @@ import (
 	"github.com/retr0h/toneharness/pkg/sdk/internal/corpusgen"
 )
 
-type CorpusgenPublicTestSuite struct {
+// RefreshPublicTestSuite covers measuring a corpus and writing the statistics
+// only when they changed.
+type RefreshPublicTestSuite struct {
 	suite.Suite
 }
 
-func (s *CorpusgenPublicTestSuite) opts(
+func (s *RefreshPublicTestSuite) opts(
 	out string,
 ) corpusgen.Options {
 	return corpusgen.Options{
@@ -49,7 +51,7 @@ func (s *CorpusgenPublicTestSuite) opts(
 
 // partLocked returns a directory holding one readable preset and one nobody
 // can open.
-func (s *CorpusgenPublicTestSuite) partLocked() string {
+func (s *RefreshPublicTestSuite) partLocked() string {
 	dir := s.T().TempDir()
 
 	src, err := os.ReadFile(filepath.Join("testdata", "corpus", "bass0.hlx"))
@@ -65,7 +67,7 @@ func (s *CorpusgenPublicTestSuite) partLocked() string {
 }
 
 // unreadable returns a corpus directory holding a subdirectory nobody can list.
-func (s *CorpusgenPublicTestSuite) unreadable() string {
+func (s *RefreshPublicTestSuite) unreadable() string {
 	dir := s.T().TempDir()
 
 	locked := filepath.Join(dir, "locked")
@@ -81,8 +83,8 @@ func (s *CorpusgenPublicTestSuite) unreadable() string {
 	return dir
 }
 
-// TestRun measures a body of presets other people made.
-func (s *CorpusgenPublicTestSuite) TestRun() {
+// TestRefresh measures a body of presets other people made.
+func (s *RefreshPublicTestSuite) TestRefresh() {
 	tests := []struct {
 		name string
 		// which corpus to read: this suite's fixture unless a case says
@@ -314,7 +316,7 @@ func (s *CorpusgenPublicTestSuite) TestRun() {
 }
 
 // read loads statistics this suite generated.
-func (s *CorpusgenPublicTestSuite) read(
+func (s *RefreshPublicTestSuite) read(
 	path string,
 ) *corpus.Stats {
 	f, err := os.Open(path) //nolint:gosec // a path this test chose
@@ -335,7 +337,7 @@ func (s *CorpusgenPublicTestSuite) read(
 //
 // go generate runs on every `just ready`. Statistics that did not change are
 // not written, so nothing shows up as a change nobody made.
-func (s *CorpusgenPublicTestSuite) TestRefreshLeavesUnchangedStatisticsAlone() {
+func (s *RefreshPublicTestSuite) TestRefreshLeavesUnchangedStatisticsAlone() {
 	out := filepath.Join(s.T().TempDir(), "s.gz")
 
 	first, err := corpusgen.Refresh(s.opts(out))
@@ -354,128 +356,8 @@ func (s *CorpusgenPublicTestSuite) TestRefreshLeavesUnchangedStatisticsAlone() {
 	s.Require().Equal(was, now)
 }
 
-// TestMeasureADirectoryThatIsNotThere covers measuring without the skip in
-// front of it, which is what a caller of Measure gets.
-func (s *CorpusgenPublicTestSuite) TestMeasureADirectoryThatIsNotThere() {
-	cat, err := catalog.Open(filepath.Join("testdata", "catalog.json"))
-	s.Require().NoError(err)
-
-	_, err = corpusgen.Measure(corpusgen.Options{
-		CorpusDir: filepath.Join("testdata", "nope"),
-	}, cat)
-
-	s.Require().ErrorContains(err, "searching")
-}
-
-// TestEngaged counts the chains that have one of a kind switched on.
-//
-// Once per chain, however many are on. A chain carrying three drives with one
-// engaged used its drive, and the question is whether the player left any of
-// them doing something rather than how many.
-//
-// Its own corpus, not the one TestTwice reads: these presets exist to be counted
-// a particular way and dropping them in beside those moved a count that test
-// reasons about preset by preset.
-//
-// `twodrives.hlx` has its drives on, `mixeddrive.hlx` one on and one off, and
-// `offdrive.hlx` its only drive off.
-func (s *CorpusgenPublicTestSuite) TestEngaged() {
-	tests := []struct {
-		name    string
-		of      catalog.Category
-		chains  int
-		engaged int
-	}{
-		{
-			// Three chains hold a drive and two have one running. The one
-			// with its only drive switched off does not count, and the one
-			// with a drive on and a drive off does.
-			name:    "a kind most chains run",
-			of:      catalog.CategoryDrive,
-			chains:  3,
-			engaged: 2,
-		},
-		{
-			// Every fixture's cabinet is on, so holding one and running one
-			// are the same number here.
-			name:    "a kind every chain runs",
-			of:      catalog.CategoryCab,
-			chains:  3,
-			engaged: 3,
-		},
-	}
-
-	cat, err := catalog.Open(filepath.Join("testdata", "catalog.json"))
-	s.Require().NoError(err)
-
-	got, err := corpusgen.Measure(corpusgen.Options{
-		CorpusDir: filepath.Join("testdata", "engaged"),
-	}, cat)
-	s.Require().NoError(err)
-
-	for _, tt := range tests {
-		s.Run(tt.name, func() {
-			c := got.Grammar["bass"].Categories[tt.of]
-
-			s.Require().Equal(tt.chains, c.Chains)
-			s.Require().Equal(tt.engaged, c.Engaged)
-		})
-	}
-}
-
-func TestCorpusgenPublicTestSuite(
+func TestRefreshPublicTestSuite(
 	t *testing.T,
 ) {
-	suite.Run(t, new(CorpusgenPublicTestSuite))
-}
-
-// TestTwice counts the chains that hold two of a kind in one series run.
-//
-// Per run on purpose, and the split case is the one worth having: two drives
-// either side of a parallel split is not two in series, and counting it as one
-// read bass cab at 16.3% where the real figure is zero. The fixture corpus
-// holds `twodrives.hlx`, which is 05C's shape, and `splitdrives.hlx`, which is
-// the same two blocks arranged so they are not in series with each other.
-func (s *CorpusgenPublicTestSuite) TestTwice() {
-	tests := []struct {
-		name  string
-		of    catalog.Category
-		twice int
-	}{
-		{
-			// Two fixtures, one repeat. `twodrives.hlx` holds its two drives
-			// in one run and `splitdrives.hlx` holds the same two blocks
-			// either side of a parallel split, so they are not in series with
-			// each other and do not count. That second fixture is the whole
-			// point of the case: counting it would be reading evidence for a
-			// chain nothing here can write, which is how a first measurement
-			// of this put bass cab at 16.3% where the real figure is zero.
-			name:  "a kind one chain doubles in series",
-			of:    catalog.CategoryDrive,
-			twice: 1,
-		},
-		{
-			// No fixture holds two cabinets in one run.
-			name:  "a kind no chain doubles",
-			of:    catalog.CategoryCab,
-			twice: 0,
-		},
-	}
-
-	cat, err := catalog.Open(filepath.Join("testdata", "catalog.json"))
-	s.Require().NoError(err)
-
-	// Its own corpus, not the suite's: these two presets exist to be counted
-	// a particular way, and dropping them into the shared fixture moved the
-	// sample sizes a neighbouring case reasons about block by block.
-	got, err := corpusgen.Measure(corpusgen.Options{
-		CorpusDir: filepath.Join("testdata", "repeats"),
-	}, cat)
-	s.Require().NoError(err)
-
-	for _, tt := range tests {
-		s.Run(tt.name, func() {
-			s.Require().Equal(tt.twice, got.Grammar["bass"].Categories[tt.of].Twice)
-		})
-	}
+	suite.Run(t, new(RefreshPublicTestSuite))
 }

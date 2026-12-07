@@ -24,6 +24,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -530,6 +531,24 @@ func (s *EditPublicTestSuite) TestImport() {
 			}
 		})
 	}
+}
+
+// did flattens what a write reported, so a test can assert on the facts of it
+// without also asserting on how a terminal paints them.
+func did(
+	c result.Change,
+) string {
+	parts := []string{
+		string(c.Action),
+		slotpkg.Label(c.To.Slot), c.To.Name,
+		c.Replaced, c.Path,
+	}
+
+	if c.From != nil {
+		parts = append(parts, slotpkg.Label(c.From.Slot), c.From.Name)
+	}
+
+	return strings.Join(append(parts, c.Kept...), " ")
 }
 
 func TestEditPublicTestSuite(

@@ -10,6 +10,36 @@ md_site_dir := ""
 
 md_extra_excludes := ""
 
+# Test files named for a concern that no production file owns, which
+# CONTRIBUTING (File naming) allows. go-test-name-check skips each one.
+#
+# hints_test.go, ownrigs_test.go, pkg/mcp/coverage_public_test.go: walk the
+#   whole command tree.
+# compile/roundtrip_public_test.go: a plan through Lift and Lower and back.
+# compile/shipped_public_test.go, tone/shipped_public_test.go,
+#   audio/range_public_test.go: walk what the repository ships.
+# catalogen/stale_public_test.go: the catalogs against the installed release.
+# plan/coverage_public_test.go, rig/coverage_public_test.go: walk each field
+#   of the contract.
+# preset/fidelity_public_test.go: the round trip through Read and Write.
+# sdk/device_public_test.go: a hardware round trip through one Session.
+# device/empty_slot_public_test.go: a hardware test behind the device tag,
+#   which Go keeps in a file of its own.
+go_test_name_skip := "\
+    hints_test.go \
+    ownrigs_test.go \
+    pkg/mcp/coverage_public_test.go \
+    pkg/sdk/audio/range_public_test.go \
+    pkg/sdk/device_public_test.go \
+    pkg/sdk/internal/catalogen/stale_public_test.go \
+    pkg/sdk/internal/compile/roundtrip_public_test.go \
+    pkg/sdk/internal/compile/shipped_public_test.go \
+    pkg/sdk/internal/device/empty_slot_public_test.go \
+    pkg/sdk/plan/coverage_public_test.go \
+    pkg/sdk/preset/fidelity_public_test.go \
+    pkg/sdk/rig/coverage_public_test.go \
+    pkg/sdk/tone/shipped_public_test.go"
+
 # Not 100%: usb_darwin.go and reamp.go are the IOKit and audio-callback
 # translation layers, unreachable without hardware. Counted rather than
 # excluded, so the number gets worse if either grows.

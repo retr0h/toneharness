@@ -42,6 +42,8 @@ import (
 // and the committed fixtures carry the same assertions everywhere else.
 const corpusDir = "../../resources/schemas/corpus"
 
+// RoundTripPublicTestSuite covers a plan that goes through Lift and Lower and
+// comes back the same, a concern that no single production file owns.
 type RoundTripPublicTestSuite struct {
 	suite.Suite
 
