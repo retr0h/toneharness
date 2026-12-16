@@ -14,7 +14,7 @@ tool (
 require (
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/gen2brain/malgo v0.11.28
-	github.com/getkin/kin-openapi v0.153.0
+	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-audio/audio v1.0.0
 	github.com/go-audio/wav v1.1.0
 	github.com/go-macos/iokit v0.14.0
